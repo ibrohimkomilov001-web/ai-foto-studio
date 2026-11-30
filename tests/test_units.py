@@ -150,3 +150,29 @@ class PostgresStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0], ("kv_set_nx", {"p_key": "studio:upd:1", "p_ttl": 60}))
         self.assertEqual(calls[1][0], "kv_flood")
         self.assertEqual(calls[2], ("kv_del", {"p_keys": ["studio:a", "studio:b"]}))
+
+
+class FreeProviderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_fallback_to_pollinations_with_translation(self):
+        from app.ai import ImageRequest
+        from app.gateway import provider_for
+        seen = []
+        def handler(request):
+            seen.append(request.url.host)
+            if request.url.host == "ai-gateway.vercel.sh":
+                body = json.loads(request.content)
+                if body["model"].endswith("flash-image"):
+                    return httpx.Response(403, json={"error": {"message": "Free tier users do not have access"}})
+                return httpx.Response(200, json={"choices": [{"message": {"content": "a red apple on a table"}}]})
+            self.assertIn("a%20red%20apple", str(request.url))
+            return httpx.Response(200, content=b"\xff\xd8\xff\xe0jpeg")
+        import json
+        with patch.dict(os.environ, {"AI_GATEWAY_API_KEY": "k", "AI_TEXT_PROVIDER": "auto"}):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                result = await provider_for(client, "google/gemini-2.5-flash-image", False).generate(ImageRequest("qizil olma"))
+        self.assertEqual(result.mime_type, "image/jpeg")
+        self.assertEqual(seen, ["ai-gateway.vercel.sh", "ai-gateway.vercel.sh", "image.pollinations.ai"])
+
+    def test_photo_jobs_use_gateway_only(self):
+        from app.gateway import GatewayProvider, provider_for
+        self.assertIsInstance(provider_for(httpx.AsyncClient(), "m", True), GatewayProvider)

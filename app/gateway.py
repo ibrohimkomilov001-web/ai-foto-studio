@@ -62,3 +62,95 @@ class GatewayProvider:
             raise ProviderUnavailable("No supported image returned")
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
             raise ProviderUnavailable("Image generation failed") from exc
+
+
+TRANSLATE_MODEL = "google/gemini-2.5-flash-lite"
+
+
+async def english_prompt(client: httpx.AsyncClient, text: str, token: str | None = None) -> str:
+    """Rewrite a prompt in any language as a concise English image prompt (free-tier text model). Falls back to input."""
+    key = os.getenv("AI_GATEWAY_API_KEY") or token or os.getenv("VERCEL_OIDC_TOKEN")
+    if not key:
+        return text
+    try:
+        response = await client.post(
+            "https://ai-gateway.vercel.sh/v1/chat/completions", headers={"Authorization": "Bearer " + key},
+            json={"model": os.getenv("AI_TRANSLATE_MODEL", TRANSLATE_MODEL), "max_tokens": 300, "temperature": 0.2,
+                  "messages": [{"role": "system", "content": "Translate the user's image description into one concise, "
+                                "vivid English prompt for an image generator. Reply with the prompt only."},
+                               {"role": "user", "content": text[:1500]}]},
+            timeout=20.0)
+        response.raise_for_status()
+        result = response.json()["choices"][0]["message"]["content"].strip()
+        return result[:1000] if result else text
+    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return text
+
+
+class PollinationsProvider:
+    """Free, keyless text-to-image (pollinations.ai). Cannot edit photos."""
+
+    def __init__(self, client: httpx.AsyncClient, token: str | None = None):
+        self.client = client
+        self.token = token
+
+    async def generate(self, request: ImageRequest) -> ImageResult:
+        from urllib.parse import quote
+        import secrets
+        if request.source:
+            raise ProviderUnavailable("Pollinations cannot edit photos")
+        prompt = await english_prompt(self.client, request.prompt, self.token)
+        url = "https://image.pollinations.ai/prompt/" + quote(prompt[:1000], safe="")
+        params = {"width": "1024", "height": "1024", "model": os.getenv("POLLINATIONS_MODEL", "flux"),
+                  "nologo": "true", "enhance": "true", "seed": str(secrets.randbelow(2**31))}
+        import asyncio
+        headers = {}
+        if os.getenv("POLLINATIONS_TOKEN"):
+            headers["Authorization"] = "Bearer " + os.environ["POLLINATIONS_TOKEN"]
+        for attempt in range(4):
+            try:
+                response = await self.client.get(url, params=params, headers=headers, timeout=90.0,
+                                                 follow_redirects=True)
+            except httpx.HTTPError as exc:
+                raise ProviderUnavailable("Pollinations request failed") from exc
+            if response.status_code in (429, 502, 503) and attempt < 3:
+                # The free tier is often briefly at capacity; it asks callers to retry after ~10 seconds.
+                await asyncio.sleep(11)
+                continue
+            if response.is_error:
+                logger.error("Pollinations HTTP %s: %s", response.status_code, response.text[:300])
+                raise ProviderUnavailable(f"Pollinations HTTP {response.status_code}")
+            mime = detect_mime(response.content)
+            if mime is None or not 0 < len(response.content) <= 20_000_000:
+                raise ProviderUnavailable("Pollinations returned no image")
+            return ImageResult(response.content, mime)
+        raise ProviderUnavailable("Pollinations is at capacity")
+
+
+class FallbackProvider:
+    """Try providers in order; the first image wins."""
+
+    def __init__(self, *providers):
+        self.providers = providers
+
+    async def generate(self, request: ImageRequest) -> ImageResult:
+        last: Exception | None = None
+        for provider in self.providers:
+            try:
+                return await provider.generate(request)
+            except (ProviderUnavailable, ValueError) as exc:
+                last = exc
+        raise ProviderUnavailable("All providers failed") from last
+
+
+def provider_for(client: httpx.AsyncClient, model: str, has_source: bool, token: str | None = None):
+    """Photo jobs need Gemini; text-to-image prefers the configured order (AI_TEXT_PROVIDER=auto|gateway|pollinations)."""
+    gateway = GatewayProvider(client, model, token)
+    if has_source:
+        return gateway
+    mode = os.getenv("AI_TEXT_PROVIDER", "auto").lower()
+    if mode == "gateway":
+        return gateway
+    if mode == "pollinations":
+        return PollinationsProvider(client, token)
+    return FallbackProvider(gateway, PollinationsProvider(client, token))

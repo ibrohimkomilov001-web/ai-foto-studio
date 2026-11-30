@@ -12,7 +12,7 @@ from app.broadcast import BATCH_SIZE, send_batch
 from app.config import allowed_models, default_model, generation_enabled
 from app.database import Database
 from app.delivery import generate_and_deliver
-from app.gateway import GatewayProvider
+from app.gateway import GatewayProvider, provider_for
 from app.i18n import t
 from app.keyboards import back_menu, result_menu
 from app.monitoring import report_error
@@ -92,7 +92,8 @@ async def run_job(db: Database, bot: Bot, client: httpx.AsyncClient, job_id: UUI
     lang = ((job.get("users") or {}).get("language")) or "uz"
     kind, cost = job.get("kind") or "edit", int(job.get("cost") or 0)
     try:
-        result = await execute_image_job(db, bot, GatewayProvider(client, model, token), job_id, job["telegram_id"],
+        provider = provider_for(client, model, bool(job.get("source_file_id")), token)
+        result = await execute_image_job(db, bot, provider, job_id, job["telegram_id"],
                                          job["source_file_id"], job["prompt"], lang, kind)
     except Exception as exc:
         await report_error(bot, _store(client), "generation settlement", exc)
