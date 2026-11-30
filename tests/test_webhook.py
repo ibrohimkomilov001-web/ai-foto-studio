@@ -60,7 +60,7 @@ class WebhookTests(unittest.TestCase):
             self.assertEqual(self.client.post("/api/maintenance/setup", headers={"Authorization": "Bearer short"}).status_code, 403)
         with patch("app.main.configure_telegram", AsyncMock(return_value={"telegram": "ok"})):
             response = self.client.post("/api/maintenance/setup", headers={"Authorization": "Bearer cron-secret-0123456789"})
-        self.assertEqual(response.json(), {"telegram": "ok"})
+        self.assertEqual(response.json()["telegram"], "ok")
 
 
 class LegalPagesTests(unittest.TestCase):

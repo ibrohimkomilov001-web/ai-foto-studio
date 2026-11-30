@@ -12,7 +12,7 @@ from app.i18n import t
 from app.keyboards import (back_menu, backgrounds_menu, cancel_menu, packages_menu, styles_menu,
                            templates_menu)
 from app.prompts import BACKGROUNDS, KINDS, STYLES, TEMPLATES, build_prompt
-from app.queue import JobPublisher
+from app.queue import JobPublisher, qstash_configured
 from app.redis_store import RedisStore
 from app.runtime import active_model, invalidate_profile
 
@@ -154,7 +154,8 @@ async def photo_without_state(message: Message, state: FSMContext, **data):
 
 async def submit(message: Message, state: FSMContext, kind: str, file_id: str | None, text: str | None,
                  option: str | None, *, db: Database, store: RedisStore, http: httpx.AsyncClient, bundle: dict,
-                 event_update: Update, lang: str = "uz", user_id: int | None = None, **_):
+                 event_update: Update, lang: str = "uz", user_id: int | None = None, bot=None,
+                 ai_token: str | None = None, **_):
     uid = user_id or message.from_user.id
     if not await store.allow_request(uid, 3):
         await message.answer(t(lang, "slow_down"))
@@ -170,6 +171,12 @@ async def submit(message: Message, state: FSMContext, kind: str, file_id: str | 
         await state.clear()
     if status == "ok":
         await invalidate_profile(store, uid)
+        if not qstash_configured():
+            # No queue configured: generate inside this webhook request (Telegram dedupe protects retries).
+            from app.worker import run_job
+            await message.answer(t(lang, "queued", credits=result.get("credits", 0)))
+            await run_job(db, bot or message.bot, http, UUID(result["job_id"]), ai_token)
+            return
         try:
             await JobPublisher(http).publish(UUID(result["job_id"]))
         except Exception:

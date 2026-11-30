@@ -69,9 +69,8 @@ def require_cron(request: Request) -> None:
         raise HTTPException(403)
 
 
-REQUIRED_ENV = ["BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET", "ADMIN_IDS", "SUPABASE_URL", "SUPABASE_SECRET_KEY",
-                "UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN", "APP_BASE_URL"]
-GENERATION_ENV = ["AI_GATEWAY_API_KEY", "QSTASH_TOKEN", "QSTASH_CURRENT_SIGNING_KEY", "QSTASH_NEXT_SIGNING_KEY"]
+REQUIRED_ENV = ["BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET", "ADMIN_IDS", "SUPABASE_URL", "SUPABASE_SECRET_KEY", "APP_BASE_URL"]
+GENERATION_ENV = ["QSTASH_TOKEN", "QSTASH_CURRENT_SIGNING_KEY", "QSTASH_NEXT_SIGNING_KEY"]
 COMMANDS = {
     "uz": [("start", "Asosiy menyu"), ("help", "Yordam"), ("paysupport", "To‘lov yordami"),
            ("privacy", "Maxfiylik siyosati"), ("terms", "Foydalanish shartlari")],
@@ -86,7 +85,10 @@ async def configure_telegram() -> dict:
     """Idempotently register the webhook, bot commands and the QStash recovery schedule."""
     import re
     from aiogram.types import BotCommand
-    result: dict = {"missing_env": [k for k in REQUIRED_ENV if not os.getenv(k)],
+    redis = bool((os.getenv("UPSTASH_REDIS_REST_URL") or os.getenv("KV_REST_API_URL"))
+                 and (os.getenv("UPSTASH_REDIS_REST_TOKEN") or os.getenv("KV_REST_API_TOKEN")))
+    result: dict = {"missing_env": [k for k in REQUIRED_ENV if not os.getenv(k)] + ([] if redis else ["UPSTASH_REDIS"]),
+                    "ai_auth": "api_key" if os.getenv("AI_GATEWAY_API_KEY") else "vercel_oidc",
                     "missing_generation_env": [k for k in GENERATION_ENV if not os.getenv(k)],
                     "generation_enabled_env": os.getenv("GENERATION_ENABLED", "false")}
     secret = os.getenv("TELEGRAM_WEBHOOK_SECRET", "")
@@ -125,7 +127,9 @@ async def configure_telegram() -> dict:
 @app.post("/api/maintenance/setup")
 async def setup(request: Request):
     require_cron(request)
-    return await configure_telegram()
+    result = await configure_telegram()
+    result["ai_oidc_header"] = bool(request.headers.get("x-vercel-oidc-token"))
+    return result
 
 
 @app.get("/api/maintenance/expire")
@@ -167,7 +171,8 @@ async def webhook(request: Request):
             async with make_bot().context() as bot:
                 update = Update.model_validate(payload, context={"bot": bot})
                 try:
-                    await dispatcher().feed_update(bot, update, db=Database(client), store=store, http=client)
+                    await dispatcher().feed_update(bot, update, db=Database(client), store=store, http=client,
+                                                   ai_token=request.headers.get("x-vercel-oidc-token"))
                 except Exception:
                     await store.delete(f"upd:{update_id}")
                     raise

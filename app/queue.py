@@ -6,6 +6,10 @@ from urllib.parse import urlsplit
 QSTASH_HOSTS = {"https://qstash-eu-central-1.upstash.io", "https://qstash-us-east-1.upstash.io", "https://qstash.upstash.io"}
 
 
+def qstash_configured() -> bool:
+    return bool(os.getenv("QSTASH_TOKEN") and os.getenv("QSTASH_CURRENT_SIGNING_KEY") and os.getenv("APP_BASE_URL"))
+
+
 class JobPublisher:
     """Publishes signed jobs to QStash; QStash delivers them to our worker endpoints."""
 

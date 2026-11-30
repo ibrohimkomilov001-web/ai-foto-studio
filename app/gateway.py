@@ -20,12 +20,14 @@ def detect_mime(data: bytes) -> str | None:
 class GatewayProvider:
     """Vercel AI Gateway (OpenAI-compatible chat completions with image output)."""
 
-    def __init__(self, client: httpx.AsyncClient, model: str | None = None):
+    def __init__(self, client: httpx.AsyncClient, model: str | None = None, token: str | None = None):
         self.client = client
         self.model = model or default_model()
+        # On Vercel the per-request OIDC token (x-vercel-oidc-token) authenticates AI Gateway without a key.
+        self.token = token
 
     async def generate(self, request: ImageRequest) -> ImageResult:
-        key = os.getenv("AI_GATEWAY_API_KEY")
+        key = os.getenv("AI_GATEWAY_API_KEY") or self.token or os.getenv("VERCEL_OIDC_TOKEN")
         if not key or not request.prompt.strip() or len(request.prompt) > 4000:
             raise ProviderUnavailable("Missing configuration or invalid prompt")
         content = [{"type": "text", "text": request.prompt}]

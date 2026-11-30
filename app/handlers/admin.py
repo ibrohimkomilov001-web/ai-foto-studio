@@ -16,7 +16,7 @@ from app.config import ALL_PERMISSIONS, allowed_models, default_model
 from app.database import Database
 from app.i18n import t
 from app.keyboards import admin_back, admin_kb, admin_menu
-from app.queue import JobPublisher
+from app.queue import JobPublisher, qstash_configured
 from app.redis_store import RedisStore
 from app.runtime import active_model, invalidate, invalidate_profile
 
@@ -753,8 +753,16 @@ async def broadcast_action(query: CallbackQuery, state: FSMContext, db: Database
         if result.get("status") != "ok":
             await query.answer("Bu xabar allaqachon yuborilgan yoki bekor qilingan.", show_alert=True)
             return
-        await JobPublisher(http).publish_broadcast(UUID(broadcast_id), 0, delay_seconds=0)
         await query.answer("🚀 Boshlandi", show_alert=True)
+        if not qstash_configured():
+            from app.worker import run_broadcast_inline
+            await query.message.answer(f"🚀 Yuborish boshlandi (navbatsiz rejim). Qabul qiluvchilar: {result['total']}")
+            outcome = await run_broadcast_inline(db, bot, http, UUID(broadcast_id))
+            if outcome["status"] == "paused":
+                await query.message.answer("⏸ Vaqt tugadi, yuborish to‘xtatildi. Davom ettirish uchun bosing.",
+                                           reply_markup=admin_kb([[("▶️ Davom ettirish", f"bc:go:{broadcast_id}")]]))
+            return
+        await JobPublisher(http).publish_broadcast(UUID(broadcast_id), 0, delay_seconds=0)
         await query.message.answer(f"🚀 Yuborish boshlandi. Qabul qiluvchilar: {result['total']}",
                                    reply_markup=admin_kb([[("⏸ To‘xtatish", f"bc:stop:{broadcast_id}"),
                                                            ("🔄 Holat", f"bc:st:{broadcast_id}")]]))

@@ -83,6 +83,29 @@ async def execute_image_job(db: Database, bot: Bot, provider: GatewayProvider, j
     return await process_reserved_job(db, job_id, perform)
 
 
+async def run_job(db: Database, bot: Bot, client: httpx.AsyncClient, job_id: UUID, token: str | None = None) -> str:
+    """Load a reserved job, generate, deliver and settle it. Used by the QStash worker and the inline fallback."""
+    job = await db.get_image_job(str(job_id))
+    if not job or job["status"] != "queued":
+        return "ignored"
+    model = job.get("model") if job.get("model") in allowed_models() else default_model()
+    lang = ((job.get("users") or {}).get("language")) or "uz"
+    kind, cost = job.get("kind") or "edit", int(job.get("cost") or 0)
+    try:
+        result = await execute_image_job(db, bot, GatewayProvider(client, model, token), job_id, job["telegram_id"],
+                                         job["source_file_id"], job["prompt"], lang, kind)
+    except Exception as exc:
+        await report_error(bot, _store(client), "generation settlement", exc)
+        raise
+    notice = {"failed_refunded": "result_failed", "quota_refunded": "result_quota"}.get(result)
+    if notice:
+        try:
+            await bot.send_message(job["telegram_id"], t(lang, notice, cost=cost), reply_markup=back_menu(lang))
+        except Exception:
+            pass
+    return result
+
+
 @router.post("/api/jobs/generate")
 async def generate(request: Request):
     body = await request.body()
@@ -93,26 +116,8 @@ async def generate(request: Request):
     if not generation_enabled():
         raise HTTPException(503, "Generation worker disabled")
     async with httpx.AsyncClient() as client:
-        db = Database(client)
-        job = await db.get_image_job(str(job_id))
-        if not job or job["status"] != "queued":
-            return {"status": "ignored"}
-        model = job.get("model") if job.get("model") in allowed_models() else default_model()
-        lang = ((job.get("users") or {}).get("language")) or "uz"
-        kind, cost = job.get("kind") or "edit", int(job.get("cost") or 0)
         async with make_bot().context() as bot:
-            try:
-                result = await execute_image_job(db, bot, GatewayProvider(client, model), job_id, job["telegram_id"],
-                                                 job["source_file_id"], job["prompt"], lang, kind)
-            except Exception as exc:
-                await report_error(bot, _store(client), "generation settlement", exc)
-                raise
-            notice = {"failed_refunded": "result_failed", "quota_refunded": "result_quota"}.get(result)
-            if notice:
-                try:
-                    await bot.send_message(job["telegram_id"], t(lang, notice, cost=cost), reply_markup=back_menu(lang))
-                except Exception:
-                    pass
+            result = await run_job(Database(client), bot, client, job_id, request.headers.get("x-vercel-oidc-token"))
         return {"status": result}
 
 
@@ -121,6 +126,33 @@ def _store(client: httpx.AsyncClient) -> RedisStore | None:
         return RedisStore(client)
     except (KeyError, ValueError):
         return None
+
+
+async def run_broadcast_batch(db: Database, bot: Bot, client: httpx.AsyncClient, broadcast_id: UUID,
+                              cursor: int, chain: bool = True) -> dict:
+    record = await db.get_broadcast(str(broadcast_id))
+    if not record or record["status"] != "running":
+        return {"status": record["status"] if record else "missing", "cursor": cursor, "done": True}
+    if cursor < int(record["cursor_id"]):
+        return {"status": "stale", "cursor": cursor, "done": True}
+    recipients = await db.broadcast_recipients(cursor, BATCH_SIZE)
+    markup = InlineKeyboardMarkup.model_validate(record["reply_markup"]) if record.get("reply_markup") else None
+    result = await send_batch(bot, int(record["from_chat_id"]), int(record["message_id"]), markup, recipients, cursor)
+    if result["blocked"]:
+        await db.set_bot_blocked(result["blocked"])
+    done = len(recipients) < BATCH_SIZE and result["processed"] == len(recipients)
+    status = await db.broadcast_progress(str(broadcast_id), result["cursor"], result["sent"],
+                                         result["failed"], len(result["blocked"]), done)
+    if status == "running" and not done and chain:
+        await JobPublisher(client).publish_broadcast(broadcast_id, result["cursor"])
+    elif status == "done":
+        final = await db.get_broadcast(str(broadcast_id))
+        try:
+            await bot.send_message(int(record["admin_id"]), broadcast_report(final))
+        except Exception:
+            pass
+    return {"status": status, "cursor": result["cursor"], "done": done or status != "running",
+            "processed": result["processed"]}
 
 
 @router.post("/api/jobs/broadcast")
@@ -132,31 +164,24 @@ async def broadcast(request: Request):
     except Exception:
         raise HTTPException(403, "Invalid job signature or payload") from None
     async with httpx.AsyncClient() as client:
-        db = Database(client)
-        record = await db.get_broadcast(str(broadcast_id))
-        if not record or record["status"] != "running":
-            return {"status": record["status"] if record else "missing"}
-        if cursor < int(record["cursor_id"]):
-            return {"status": "stale"}
-        recipients = await db.broadcast_recipients(cursor, BATCH_SIZE)
-        markup = InlineKeyboardMarkup.model_validate(record["reply_markup"]) if record.get("reply_markup") else None
         async with make_bot().context() as bot:
-            result = await send_batch(bot, int(record["from_chat_id"]), int(record["message_id"]), markup,
-                                      recipients, cursor)
-            if result["blocked"]:
-                await db.set_bot_blocked(result["blocked"])
-            done = len(recipients) < BATCH_SIZE and result["processed"] == len(recipients)
-            status = await db.broadcast_progress(str(broadcast_id), result["cursor"], result["sent"],
-                                                 result["failed"], len(result["blocked"]), done)
-            if status == "running" and not done:
-                await JobPublisher(client).publish_broadcast(broadcast_id, result["cursor"])
-            elif status == "done":
-                final = await db.get_broadcast(str(broadcast_id))
-                try:
-                    await bot.send_message(int(record["admin_id"]), broadcast_report(final))
-                except Exception:
-                    pass
-        return {"status": status, "processed": result["processed"]}
+            result = await run_broadcast_batch(Database(client), bot, client, broadcast_id, cursor)
+        return {"status": result["status"], "processed": result.get("processed", 0)}
+
+
+async def run_broadcast_inline(db: Database, bot: Bot, client: httpx.AsyncClient, broadcast_id: UUID,
+                               budget: float = 240.0) -> dict:
+    """Fallback without QStash: send batches inside this request, pause if the time budget runs out."""
+    import time
+    started, cursor = time.monotonic(), int((await db.get_broadcast(str(broadcast_id)) or {}).get("cursor_id", 0))
+    while True:
+        result = await run_broadcast_batch(db, bot, client, broadcast_id, cursor, chain=False)
+        if result["done"]:
+            return result
+        cursor = result["cursor"]
+        if time.monotonic() - started > budget:
+            await db.set_broadcast_status(str(broadcast_id), "paused", ("running",))
+            return {**result, "status": "paused"}
 
 
 def broadcast_report(b: dict) -> str:

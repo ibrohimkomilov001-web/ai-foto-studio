@@ -9,7 +9,8 @@ from app import main as app_main
 from app import runtime
 from tests.helpers import FakeStore, RecordingSession, make_db
 
-ENV = {"ADMIN_IDS": "777", "GENERATION_ENABLED": "true", "BOT_USERNAME": "test_bot"}
+ENV = {"ADMIN_IDS": "777", "GENERATION_ENABLED": "true", "BOT_USERNAME": "test_bot",
+       "QSTASH_TOKEN": "q", "QSTASH_CURRENT_SIGNING_KEY": "k", "APP_BASE_URL": "https://example.com"}
 
 
 def message_update(update_id: int, text: str | None = None, user_id: int = 1, **extra) -> Update:
@@ -96,6 +97,15 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(args[4])
         self.assertIn("red apple", args[5])
         self.assertIn("navbat", self.session.texts()[-1])
+
+    async def test_inline_generation_without_queue(self):
+        db = make_db()
+        with patch.dict(os.environ, {"QSTASH_TOKEN": ""}), patch("app.worker.run_job", new=AsyncMock(return_value="succeeded")) as run, \
+                patch("app.handlers.generation.JobPublisher") as publisher:
+            await self.feed(callback_update(40, "gen:generate"), db)
+            await self.feed(message_update(41, "a red apple on a table"), db)
+            publisher.assert_not_called()
+        run.assert_awaited_once()
 
     async def test_photo_with_caption_is_edit(self):
         db = make_db()

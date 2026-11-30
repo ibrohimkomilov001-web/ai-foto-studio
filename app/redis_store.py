@@ -12,11 +12,11 @@ class RedisStore:
 
     def __init__(self, client: httpx.AsyncClient):
         self.client = client
-        self.url = os.environ["UPSTASH_REDIS_REST_URL"].rstrip("/")
+        self.url = (os.getenv("UPSTASH_REDIS_REST_URL") or os.environ["KV_REST_API_URL"]).rstrip("/")
         parsed = urlsplit(self.url)
         if parsed.scheme != "https" or not parsed.hostname or not parsed.hostname.endswith(".upstash.io") or parsed.netloc != parsed.hostname or parsed.path or parsed.query or parsed.fragment:
             raise ValueError("Invalid Redis URL")
-        self.headers = {"Authorization": "Bearer " + os.environ["UPSTASH_REDIS_REST_TOKEN"]}
+        self.headers = {"Authorization": "Bearer " + (os.getenv("UPSTASH_REDIS_REST_TOKEN") or os.environ["KV_REST_API_TOKEN"])}
 
     async def command(self, *args):
         response = await self.client.post(self.url, headers=self.headers, json=list(args), timeout=5.0)

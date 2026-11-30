@@ -107,3 +107,24 @@ class RedisFloodTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(await store.flood_check(1))
                 self.assertFalse(await store.flood_check(1))
                 self.assertFalse(await store.flood_check(1))
+
+
+class GatewayAuthTests(unittest.IsolatedAsyncioTestCase):
+    async def test_oidc_token_used_without_api_key(self):
+        import base64
+        from app.ai import ImageRequest
+        from app.gateway import GatewayProvider
+        def handler(request):
+            self.assertEqual(request.headers["Authorization"], "Bearer oidc-token")
+            return httpx.Response(200, json={"choices": [{"message": {"images": [{"image_url": {
+                "url": "data:image/png;base64," + base64.b64encode(b"x").decode()}}]}}]})
+        with patch.dict(os.environ, {"AI_GATEWAY_API_KEY": "", "VERCEL_OIDC_TOKEN": ""}):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                result = await GatewayProvider(client, token="oidc-token").generate(ImageRequest("apple"))
+        self.assertEqual(result.data, b"x")
+
+    def test_kv_env_names_accepted(self):
+        from app.redis_store import RedisStore
+        with patch.dict(os.environ, {"UPSTASH_REDIS_REST_URL": "", "UPSTASH_REDIS_REST_TOKEN": "",
+                                     "KV_REST_API_URL": "https://x.upstash.io", "KV_REST_API_TOKEN": "t"}):
+            self.assertEqual(RedisStore(httpx.AsyncClient()).url, "https://x.upstash.io")
