@@ -183,7 +183,7 @@ class PollinationsRetryTests(unittest.IsolatedAsyncioTestCase):
         from app.ai import ImageRequest
         from app.gateway import PollinationsProvider
         responses = iter([httpx.Response(402, text='{"message":"Free limit reached. Retry after 31s"}'),
-                          httpx.Response(200, content=b"\\xff\\xd8\\xff\\xe0x")])
+                          httpx.Response(200, content=b"\xff\xd8\xff\xe0x")])
         sleep = AsyncMock()
         with patch.dict(os.environ, {"AI_GATEWAY_API_KEY": "", "VERCEL_OIDC_TOKEN": ""}), patch("asyncio.sleep", sleep):
             async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: next(responses))) as client:
