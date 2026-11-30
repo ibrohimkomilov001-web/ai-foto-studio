@@ -93,3 +93,20 @@ class Database:
 
     async def adjust_credits(self, admin_id: int, update_id: int, user_id: int, amount: int) -> int | None:
         return await self._rpc("admin_adjust_credits", {"p_admin": admin_id, "p_update": update_id, "p_user": user_id, "p_amount": amount})
+
+    async def daily_limit(self) -> int:
+        response = await self.client.get(self.url + "/settings",
+            params={"key": "eq.daily_generation_limit", "select": "value", "limit": 1},
+            headers=self.headers, timeout=5.0)
+        response.raise_for_status()
+        rows = response.json()
+        return int(rows[0]["value"]) if rows else 0
+
+    async def set_daily_limit(self, limit: int) -> None:
+        if type(limit) is not int or not 0 <= limit <= 10000:
+            raise ValueError("Invalid daily limit")
+        response = await self.client.post(self.url + "/settings",
+            params={"on_conflict": "key"},
+            headers={**self.headers, "Prefer": "resolution=merge-duplicates,return=minimal"},
+            json={"key": "daily_generation_limit", "value": limit}, timeout=5.0)
+        response.raise_for_status()
