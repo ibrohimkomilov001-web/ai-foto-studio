@@ -51,3 +51,18 @@ class Database:
 
     async def finish_generation(self, job_id: str, success: bool) -> bool:
         return await self._rpc("finish_generation", {"p_job": job_id, "p_success": success})
+
+    async def reserve_image_job(self, user_id: int, update_id: int, model: str, file_id: str, prompt: str) -> str | None:
+        return await self._rpc("reserve_image_job", {"p_user": user_id, "p_update": update_id, "p_model": model, "p_file": file_id, "p_prompt": prompt})
+
+    async def claim_image_job(self, job_id: str) -> bool:
+        return await self._rpc("claim_image_job", {"p_job": job_id})
+
+    async def get_image_job(self, job_id: str) -> dict | None:
+        from uuid import UUID
+        response = await self.client.get(self.url + "/generations",
+            params={"id": "eq." + str(UUID(job_id)), "select": "telegram_id,source_file_id,prompt,status,model", "limit": 1},
+            headers=self.headers, timeout=5.0)
+        response.raise_for_status()
+        rows = response.json()
+        return rows[0] if rows else None
