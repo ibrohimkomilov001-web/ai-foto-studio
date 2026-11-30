@@ -1,4 +1,6 @@
 import os
+import httpx
+from app.database import Database
 from secrets import compare_digest
 from fastapi import FastAPI, Request, HTTPException
 from aiogram import Bot, Dispatcher, Router, F
@@ -11,8 +13,16 @@ from functools import lru_cache
 app = FastAPI()
 router = Router()
 
-@router.message(CommandStart())
+@router.message(CommandStart(), F.chat.type == "private")
 async def start(message: Message):
+    if not message.from_user:
+        return
+    try:
+        async with httpx.AsyncClient() as client:
+            await Database(client).register_user(message.from_user.id)
+    except (httpx.HTTPError, KeyError, ValueError):
+        await message.answer("Xizmat vaqtincha mavjud emas. Qayta urinib ko‘ring.")
+        return
     await message.answer("AI Foto Studio — xush kelibsiz! Kerakli xizmatni tanlang.", reply_markup=main_menu())
 
 @router.message(Command("admin"))
@@ -21,6 +31,21 @@ async def admin(message: Message):
         await message.answer("Ruxsat yo‘q.")
         return
     await message.answer("Admin panel — kirish tasdiqlandi. Boshqaruv modullari hali ishlab chiqilmoqda.")
+
+@router.callback_query(F.data == "studio:account")
+async def account(query: CallbackQuery):
+    if not isinstance(query.message, Message) or query.message.chat.type != "private":
+        await query.answer("Botni shaxsiy chatda oching.", show_alert=True)
+        return
+    await query.answer()
+    try:
+        async with httpx.AsyncClient() as client:
+            db = Database(client)
+            await db.register_user(query.from_user.id)
+            credits = await db.get_credits(query.from_user.id)
+        await query.message.answer(f"Shaxsiy kabinet\nID: {query.from_user.id}\nBalans: {credits or 0} kredit")
+    except (httpx.HTTPError, KeyError, ValueError):
+        await query.message.answer("Balansni olishda xatolik. Qayta urinib ko‘ring.")
 
 @router.callback_query(F.data.startswith("studio:"))
 async def studio_menu(query: CallbackQuery):
