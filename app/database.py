@@ -34,3 +34,20 @@ class Database:
         response.raise_for_status()
         rows = response.json()
         return int(rows[0]["credits"]) if rows else None
+
+    async def _rpc(self, name: str, args: dict):
+        response = await self.client.post(
+            self.url + "/rpc/" + name, headers=self.headers,
+            json=args, timeout=5.0,
+        )
+        response.raise_for_status()
+        return response.json()
+
+    async def reserve_generation(self, user_id: int, update_id: int, model: str) -> str | None:
+        return await self._rpc("reserve_generation", {"p_user": user_id, "p_update": update_id, "p_model": model})
+
+    async def claim_generation(self, job_id: str) -> bool:
+        return await self._rpc("claim_generation", {"p_job": job_id})
+
+    async def finish_generation(self, job_id: str, success: bool) -> bool:
+        return await self._rpc("finish_generation", {"p_job": job_id, "p_success": success})
