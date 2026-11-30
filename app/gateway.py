@@ -1,9 +1,11 @@
 import base64
+import logging
 import os
 import httpx
 from app.ai import ImageRequest, ImageResult, ProviderUnavailable
 from app.config import default_model
 
+logger = logging.getLogger("ai_foto_studio")
 MAX_SOURCE = 7_000_000
 SIGNATURES = ((b"\xff\xd8\xff", "image/jpeg"), (b"\x89PNG\r\n\x1a\n", "image/png"))
 
@@ -44,6 +46,8 @@ class GatewayProvider:
                       "modalities": ["text", "image"], "stream": False},
                 timeout=120.0,
             )
+            if response.is_error:
+                logger.error("AI Gateway HTTP %s: %s", response.status_code, response.text[:500])
             response.raise_for_status()
             message = response.json()["choices"][0]["message"]
             for item in message.get("images", []):
@@ -54,6 +58,7 @@ class GatewayProvider:
                         raw = base64.b64decode(url[len(prefix):], validate=True)
                         if 0 < len(raw) <= 20_000_000:
                             return ImageResult(raw, mime)
+            logger.error("AI Gateway returned no image: %s", str(message)[:500])
             raise ProviderUnavailable("No supported image returned")
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
             raise ProviderUnavailable("Image generation failed") from exc
