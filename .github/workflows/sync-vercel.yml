@@ -13,7 +13,7 @@ jobs:
   sync:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 12
     steps:
       - name: Sync secrets directly to Vercel
         env:
@@ -32,7 +32,7 @@ jobs:
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
         run: |
           python3 - <<'PY'
-          import os, json, urllib.request, urllib.error, sys
+          import os, json, urllib.request, urllib.error, sys, time
           required = ["VERCEL_TOKEN", "BOT_TOKEN", "ADMIN_IDS", "TELEGRAM_WEBHOOK_SECRET", "SUPABASE_SECRET_KEY"]
           optional = ["AI_GATEWAY_API_KEY","UPSTASH_REDIS_REST_URL","UPSTASH_REDIS_REST_TOKEN","QSTASH_URL","QSTASH_TOKEN","QSTASH_CURRENT_SIGNING_KEY","QSTASH_NEXT_SIGNING_KEY","CRON_SECRET"]
           missing = [k for k in required if not os.environ.get(k)]
@@ -45,6 +45,7 @@ jobs:
           values["APP_BASE_URL"] = "https://ai-foto-studio.vercel.app"
           values["GENERATION_ENABLED"] = "false"
           values["SUPABASE_URL"] = "https://qeasguwvmznlmdervmcr.supabase.co"
+          failures = []
           for key, value in values.items():
               data = json.dumps({"key": key, "value": value, "type": "sensitive" if key not in ("APP_BASE_URL","GENERATION_ENABLED","SUPABASE_URL","QSTASH_URL") else "plain", "target": ["production"]}).encode()
               req = urllib.request.Request(url, data=data, headers={"Authorization": "Bearer " + os.environ["VERCEL_TOKEN"], "Content-Type": "application/json"}, method="POST")
@@ -52,9 +53,72 @@ jobs:
                   with urllib.request.urlopen(req, timeout=20) as response:
                       response.read()
               except urllib.error.HTTPError as exc:
-                  sys.exit(f"Vercel rejected {key}: HTTP {exc.code}")
+                  print(f"Vercel rejected {key}: HTTP {exc.code}")
+                  failures.append(key)
+                  continue
               except Exception:
-                  sys.exit(f"Request failed for {key}")
+                  print(f"Request failed for {key}")
+                  failures.append(key)
+                  continue
               print("Synced:", key)
           print("Optional missing:", ", ".join(k for k in optional if not os.environ.get(k)) or "none")
+          if failures:
+              sys.exit("Sync incomplete: " + ", ".join(failures))
+          def api(url, data=None, headers=None):
+              req = urllib.request.Request(url, data=json.dumps(data).encode() if data is not None else None, headers=headers or {}, method="POST" if data is not None else "GET")
+              try:
+                  with urllib.request.urlopen(req, timeout=20) as response:
+                      return json.load(response)
+              except urllib.error.HTTPError as exc:
+                  sys.exit("API request failed: HTTP " + str(exc.code))
+              except Exception:
+                  sys.exit("API request failed")
+          headers = {"Authorization": "Bearer " + os.environ["VERCEL_TOKEN"], "Content-Type": "application/json"}
+          team = "?teamId=team_FswDyeCKtpKjSCOyhint56sR"
+          deployed = api("https://api.vercel.com/v13/deployments"+team, {"name":"ai-foto-studio","project":"prj_1eGqWyxW1Ng01L7oFgAtw398eivq","target":"production","gitSource":{"type":"github","org":"ibrohimkomilov001-web","repo":"ai-foto-studio","ref":"main","sha":os.environ["GITHUB_SHA"]}}, headers)
+          deployment_id = deployed["id"]
+          print("Production deployment created:", deployment_id)
+          for _ in range(60):
+              result = api("https://api.vercel.com/v13/deployments/"+deployment_id+team, headers=headers)
+              state = result.get("readyState")
+              if state == "READY":
+                  break
+              if state in ("ERROR","CANCELED"):
+                  sys.exit("Build failed: "+state)
+              time.sleep(5)
+          else:
+              sys.exit("Build readiness not confirmed")
+          base = values["APP_BASE_URL"]
+          for _ in range(12):
+              try:
+                  with urllib.request.urlopen(base+"/", timeout=10) as response:
+                      if json.load(response).get("status") == "ok":
+                          break
+              except Exception:
+                  pass
+              time.sleep(5)
+          else:
+              sys.exit("Public production health check failed")
+          print("Production health check passed")
+          # Verify the deployed endpoint rejects unauthorized webhook requests.
+          try:
+              urllib.request.urlopen(urllib.request.Request(base+"/api/telegram", data=b"{}", headers={"Content-Type":"application/json"}, method="POST"), timeout=15)
+          except urllib.error.HTTPError as exc:
+              if exc.code != 403:
+                  sys.exit("Webhook authentication check failed")
+          except Exception:
+              sys.exit("Webhook authentication check failed")
+          else:
+              sys.exit("Webhook unexpectedly accepted an unauthorized request")
+          telegram = "https://api.telegram.org/bot"+os.environ["BOT_TOKEN"]+"/"
+          info = api(telegram+"getMe")
+          if not info.get("ok"):
+              sys.exit("Telegram getMe failed")
+          hook = api(telegram+"setWebhook", {"url":base+"/api/telegram","secret_token":os.environ["TELEGRAM_WEBHOOK_SECRET"],"allowed_updates":["message","callback_query"],"drop_pending_updates":False}, {"Content-Type":"application/json"})
+          if not hook.get("ok"):
+              sys.exit("Telegram webhook setup failed")
+          status = api(telegram+"getWebhookInfo")
+          if not status.get("ok") or status.get("result",{}).get("url") != base+"/api/telegram":
+              sys.exit("Webhook URL verification failed")
+          print("Telegram webhook registered and verified")
           PY
