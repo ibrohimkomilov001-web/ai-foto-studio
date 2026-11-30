@@ -13,3 +13,6 @@ Install dependencies with `pip install -r requirements.txt`. Set `BOT_TOKEN` and
 - Database, payments, admin panel and load tests
 
 The photo handler currently acknowledges receipt only. No AI calls or image storage occur.
+
+## Gateway development
+Set `AI_GATEWAY_API_KEY` locally and run `python -m scripts.smoke_gateway` for a real, potentially billed image request. Run `python -m unittest discover -s tests` for mocked tests. Gateway adapter currently expects image data URLs from Chat Completions; live compatibility must be verified. Public Telegram generation remains disabled until durable quotas and queue are implemented.
