@@ -26,7 +26,7 @@ class WebhookTests(unittest.TestCase):
 
     def test_duplicate_updates_processed_once(self):
         dp = AsyncMock()
-        with patch("app.main.RedisStore", return_value=self.store), patch("app.main.Database"), \
+        with patch("app.main.make_store", return_value=self.store), patch("app.main.Database"), \
                 patch("app.main.dispatcher", return_value=dp):
             self.assertEqual(self.post({"update_id": 10}).json(), {"ok": True})
             self.assertEqual(self.post({"update_id": 10}).json(), {"ok": True})
@@ -36,7 +36,7 @@ class WebhookTests(unittest.TestCase):
         dp = AsyncMock()
         dp.feed_update.side_effect = RuntimeError("payment db down")
         client = TestClient(app_main.app, raise_server_exceptions=False)
-        with patch("app.main.RedisStore", return_value=self.store), patch("app.main.Database"), \
+        with patch("app.main.make_store", return_value=self.store), patch("app.main.Database"), \
                 patch("app.main.dispatcher", return_value=dp):
             response = client.post("/api/telegram", json={"update_id": 11},
                                    headers={"X-Telegram-Bot-Api-Secret-Token": "s3cret"})

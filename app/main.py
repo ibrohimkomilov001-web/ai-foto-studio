@@ -13,7 +13,7 @@ from app.fsm_storage import UpstashStorage
 from app.handlers import admin, fallback, generation, payments, user
 from app.middlewares import ContextMiddleware
 from app.monitoring import report_error
-from app.redis_store import RedisStore, current_client
+from app.redis_store import RedisStore, current_client, make_store
 from app.worker import make_bot, router as worker_router
 
 logging.basicConfig(level=logging.INFO)
@@ -85,9 +85,9 @@ async def configure_telegram() -> dict:
     """Idempotently register the webhook, bot commands and the QStash recovery schedule."""
     import re
     from aiogram.types import BotCommand
-    redis = bool((os.getenv("UPSTASH_REDIS_REST_URL") or os.getenv("KV_REST_API_URL"))
-                 and (os.getenv("UPSTASH_REDIS_REST_TOKEN") or os.getenv("KV_REST_API_TOKEN")))
-    result: dict = {"missing_env": [k for k in REQUIRED_ENV if not os.getenv(k)] + ([] if redis else ["UPSTASH_REDIS"]),
+    from app.redis_store import redis_configured
+    result: dict = {"missing_env": [k for k in REQUIRED_ENV if not os.getenv(k)],
+                    "store": "upstash_redis" if redis_configured() else "supabase",
                     "ai_auth": "api_key" if os.getenv("AI_GATEWAY_API_KEY") else "vercel_oidc",
                     "missing_generation_env": [k for k in GENERATION_ENV if not os.getenv(k)],
                     "generation_enabled_env": os.getenv("GENERATION_ENABLED", "false")}
@@ -163,7 +163,7 @@ async def webhook(request: Request):
     async with httpx.AsyncClient() as client:
         token = current_client.set(client)
         try:
-            store = RedisStore(client)
+            store = make_store(client)
             update_id = int(payload.get("update_id", 0))
             # Telegram redelivers on timeouts: drop duplicates while one copy is processing or done.
             if update_id and not await store.once(f"upd:{update_id}", 3600):

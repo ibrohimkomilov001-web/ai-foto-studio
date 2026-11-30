@@ -128,3 +128,25 @@ class GatewayAuthTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {"UPSTASH_REDIS_REST_URL": "", "UPSTASH_REDIS_REST_TOKEN": "",
                                      "KV_REST_API_URL": "https://x.upstash.io", "KV_REST_API_TOKEN": "t"}):
             self.assertEqual(RedisStore(httpx.AsyncClient()).url, "https://x.upstash.io")
+
+
+class PostgresStoreTests(unittest.IsolatedAsyncioTestCase):
+    async def test_rpc_mapping(self):
+        import json
+        from app.redis_store import PostgresStore, make_store
+        calls = []
+        def handler(request):
+            calls.append((request.url.path.rsplit("/", 1)[1], json.loads(request.content)))
+            return httpx.Response(200, json=True)
+        env = {"SUPABASE_URL": "https://x.supabase.co", "SUPABASE_SECRET_KEY": "k",
+               "UPSTASH_REDIS_REST_URL": "", "KV_REST_API_URL": ""}
+        with patch.dict(os.environ, env):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                store = make_store(client)
+                self.assertIsInstance(store, PostgresStore)
+                self.assertTrue(await store.once("upd:1", 60))
+                self.assertTrue(await store.flood_check(5))
+                await store.delete("a", "b")
+        self.assertEqual(calls[0], ("kv_set_nx", {"p_key": "studio:upd:1", "p_ttl": 60}))
+        self.assertEqual(calls[1][0], "kv_flood")
+        self.assertEqual(calls[2], ("kv_del", {"p_keys": ["studio:a", "studio:b"]}))

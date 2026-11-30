@@ -67,3 +67,47 @@ class RedisStore:
 
     async def set_json(self, key: str, value, seconds: int) -> None:
         await self.command("SET", "studio:" + key, json.dumps(value, separators=(",", ":")), "EX", seconds)
+
+
+def redis_configured() -> bool:
+    return bool((os.getenv("UPSTASH_REDIS_REST_URL") or os.getenv("KV_REST_API_URL"))
+                and (os.getenv("UPSTASH_REDIS_REST_TOKEN") or os.getenv("KV_REST_API_TOKEN")))
+
+
+class PostgresStore:
+    """Same interface as RedisStore, backed by Supabase (migration 007) when Upstash is not configured."""
+
+    def __init__(self, client: httpx.AsyncClient):
+        from app.database import Database
+        self.db = Database(client)
+
+    async def _rpc(self, name: str, args: dict):
+        return await self.db._rpc(name, args, timeout=5.0)
+
+    async def allow_request(self, user_id: int, seconds: int = 3) -> bool:
+        if user_id <= 0 or not 1 <= seconds <= 60:
+            raise ValueError("Invalid rate limit")
+        return bool(await self._rpc("kv_set_nx", {"p_key": f"studio:rate:{user_id}", "p_ttl": seconds}))
+
+    async def flood_check(self, user_id: int, limit: int = 20, window: int = 10, ban_seconds: int = 120) -> bool:
+        if user_id <= 0:
+            raise ValueError("Invalid user")
+        return bool(await self._rpc("kv_flood", {"p_user": user_id, "p_limit": limit, "p_window": window,
+                                                 "p_ban": ban_seconds}))
+
+    async def once(self, key: str, seconds: int) -> bool:
+        return bool(await self._rpc("kv_set_nx", {"p_key": "studio:" + key, "p_ttl": seconds}))
+
+    async def delete(self, *keys: str) -> None:
+        if keys:
+            await self._rpc("kv_del", {"p_keys": ["studio:" + k for k in keys]})
+
+    async def get_json(self, key: str):
+        return await self._rpc("kv_get", {"p_key": "studio:" + key})
+
+    async def set_json(self, key: str, value, seconds: int) -> None:
+        await self._rpc("kv_set", {"p_key": "studio:" + key, "p_value": value, "p_ttl": seconds})
+
+
+def make_store(client: httpx.AsyncClient) -> "RedisStore | PostgresStore":
+    return RedisStore(client) if redis_configured() else PostgresStore(client)

@@ -3,7 +3,7 @@ import json
 from typing import Any, Mapping
 from aiogram.fsm.state import State
 from aiogram.fsm.storage.base import BaseStorage, StorageKey, StateType
-from app.redis_store import RedisStore, current_client
+from app.redis_store import RedisStore, current_client, make_store
 
 TTL = 24 * 3600
 
@@ -13,7 +13,7 @@ class UpstashStorage(BaseStorage):
         client = current_client.get()
         if client is None:
             raise RuntimeError("No HTTP client bound to the current update")
-        return RedisStore(client)
+        return make_store(client)
 
     @staticmethod
     def _key(key: StorageKey) -> str:

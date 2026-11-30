@@ -119,7 +119,12 @@ class Database:
         return await self._rpc("expire_queued_jobs", {}, timeout=20.0)
 
     async def cleanup_old_data(self) -> dict:
-        return await self._rpc("cleanup_old_data", {}, timeout=25.0)
+        result = await self._rpc("cleanup_old_data", {}, timeout=25.0)
+        try:
+            result["deleted_kv"] = await self._rpc("kv_cleanup", {}, timeout=25.0)
+        except httpx.HTTPStatusError:
+            pass  # migration 007 not applied
+        return result
 
     # ---------- statistics & admin credit tools ----------
     async def statistics(self) -> dict:

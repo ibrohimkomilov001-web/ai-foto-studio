@@ -17,7 +17,7 @@ from app.i18n import t
 from app.keyboards import back_menu, result_menu
 from app.monitoring import report_error
 from app.queue import JobPublisher
-from app.redis_store import RedisStore
+from app.redis_store import RedisStore, make_store
 
 router = APIRouter()
 
@@ -123,7 +123,7 @@ async def generate(request: Request):
 
 def _store(client: httpx.AsyncClient) -> RedisStore | None:
     try:
-        return RedisStore(client)
+        return make_store(client)
     except (KeyError, ValueError):
         return None
 
