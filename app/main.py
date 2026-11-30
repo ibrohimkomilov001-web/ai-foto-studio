@@ -36,7 +36,47 @@ async def admin(message: Message):
     if message.chat.type != "private" or not message.from_user or not is_admin(message.from_user.id):
         await message.answer("Ruxsat yo‘q.")
         return
-    await message.answer("AI Foto Studio — Admin panel\n\n/recover — 30 daqiqadan oshgan navbatdagi vazifalarni bekor qilish va kreditlarni qaytarish.")
+    await message.answer("AI Foto Studio — Admin panel\n\n/stats — statistika\n/balance ID — foydalanuvchi balansi\n/recover — 30 daqiqadan oshgan navbatdagi vazifalarni bekor qilish va kreditlarni qaytarish.")
+
+@router.message(Command("stats"))
+async def stats(message: Message):
+    if message.chat.type != "private" or not message.from_user or not is_admin(message.from_user.id):
+        await message.answer("Ruxsat yo‘q.")
+        return
+    try:
+        async with httpx.AsyncClient() as client:
+            s = await Database(client).statistics()
+        await message.answer(
+            f"AI Foto Studio — statistika\n"
+            f"Foydalanuvchilar: {s['users']}\n"
+            f"Navbatda: {s['queued']}\n"
+            f"Jarayonda: {s['running']}\n"
+            f"Yakunlangan: {s['succeeded']}\n"
+            f"Xatolik: {s['failed']}\n"
+            f"To‘lovlar: {s['payments']}\n"
+            f"Referallar: {s['referrals']}")
+    except (httpx.HTTPError, KeyError, ValueError, RuntimeError):
+        await message.answer("Statistikani olishda xatolik.")
+
+@router.message(Command("balance"))
+async def admin_balance(message: Message):
+    if message.chat.type != "private" or not message.from_user or not is_admin(message.from_user.id):
+        await message.answer("Ruxsat yo‘q.")
+        return
+    try:
+        args = (message.text or "").split()
+        if len(args) != 2 or not 0 < int(args[1]) < 2**63:
+            raise ValueError("Invalid ID")
+        user_id = int(args[1])
+    except ValueError:
+        await message.answer("Foydalanish: /balance TELEGRAM_ID")
+        return
+    try:
+        async with httpx.AsyncClient() as client:
+            balance = await Database(client).get_credits(user_id)
+        await message.answer("Foydalanuvchi topilmadi." if balance is None else f"ID: {user_id}\nBalans: {balance} kredit")
+    except (httpx.HTTPError, KeyError, ValueError, RuntimeError):
+        await message.answer("Balansni olishda xatolik.")
 
 @router.message(Command("recover"))
 async def recover(message: Message):
