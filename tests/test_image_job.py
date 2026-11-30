@@ -6,7 +6,7 @@ from app.worker import execute_image_job
 class ImageJobTests(unittest.IsolatedAsyncioTestCase):
     async def test_success(self):
         db = AsyncMock()
-        db.claim_generation.return_value = True
+        db.claim_image_job.return_value = True
         db.finish_generation.return_value = True
         bot, provider, job = object(), object(), uuid4()
         with patch("app.worker.generate_and_deliver", new_callable=AsyncMock) as deliver:
@@ -17,7 +17,7 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_failure_refunds(self):
         db = AsyncMock()
-        db.claim_generation.return_value = True
+        db.claim_image_job.return_value = True
         db.finish_generation.return_value = True
         job = uuid4()
         with patch("app.worker.generate_and_deliver", new_callable=AsyncMock) as deliver:
