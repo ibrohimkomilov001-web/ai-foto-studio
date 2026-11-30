@@ -36,7 +36,7 @@ async def admin(message: Message):
     if message.chat.type != "private" or not message.from_user or not is_admin(message.from_user.id):
         await message.answer("Ruxsat yo‘q.")
         return
-    await message.answer("AI Foto Studio — Admin panel\n\n/stats — statistika\n/balance ID — foydalanuvchi balansi\n/recover — 30 daqiqadan oshgan navbatdagi vazifalarni bekor qilish va kreditlarni qaytarish.")
+    await message.answer("AI Foto Studio — Admin panel\n\n/stats — statistika\n/balance ID — foydalanuvchi balansi\n/credits ID MIQDOR — kredit qo‘shish yoki ayirish\n/recover — 30 daqiqadan oshgan navbatdagi vazifalarni bekor qilish va kreditlarni qaytarish.")
 
 @router.message(Command("stats"))
 async def stats(message: Message):
@@ -77,6 +77,28 @@ async def admin_balance(message: Message):
         await message.answer("Foydalanuvchi topilmadi." if balance is None else f"ID: {user_id}\nBalans: {balance} kredit")
     except (httpx.HTTPError, KeyError, ValueError, RuntimeError):
         await message.answer("Balansni olishda xatolik.")
+
+@router.message(Command("credits"))
+async def admin_credits(message: Message, event_update: Update | None = None):
+    if message.chat.type != "private" or not message.from_user or not is_admin(message.from_user.id):
+        await message.answer("Ruxsat yo‘q.")
+        return
+    try:
+        args = (message.text or "").split()
+        if len(args) != 3 or event_update is None:
+            raise ValueError("Invalid command")
+        user_id, amount = int(args[1]), int(args[2])
+        if not 0 < user_id < 2**63 or not 0 < abs(amount) <= 10000:
+            raise ValueError("Invalid adjustment")
+    except ValueError:
+        await message.answer("Foydalanish: /credits ID 10 yoki /credits ID -10")
+        return
+    try:
+        async with httpx.AsyncClient() as client:
+            balance = await Database(client).adjust_credits(message.from_user.id, event_update.update_id, user_id, amount)
+        await message.answer("Foydalanuvchi topilmadi yoki balans yetarli emas." if balance is None else f"ID: {user_id}\nJoriy balans: {balance} kredit")
+    except (httpx.HTTPError, KeyError, ValueError, RuntimeError):
+        await message.answer("Operatsiya holati noaniq. Takrorlashdan oldin /balance orqali tekshiring.")
 
 @router.message(Command("recover"))
 async def recover(message: Message):
