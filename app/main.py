@@ -36,7 +36,19 @@ async def admin(message: Message):
     if message.chat.type != "private" or not message.from_user or not is_admin(message.from_user.id):
         await message.answer("Ruxsat yo‘q.")
         return
-    await message.answer("Admin panel — kirish tasdiqlandi. Boshqaruv modullari hali ishlab chiqilmoqda.")
+    await message.answer("AI Foto Studio — Admin panel\n\n/recover — 30 daqiqadan oshgan navbatdagi vazifalarni bekor qilish va kreditlarni qaytarish.")
+
+@router.message(Command("recover"))
+async def recover(message: Message):
+    if message.chat.type != "private" or not message.from_user or not is_admin(message.from_user.id):
+        await message.answer("Ruxsat yo‘q.")
+        return
+    try:
+        async with httpx.AsyncClient() as client:
+            count = await Database(client).expire_queued_jobs()
+        await message.answer(f"Tiklangan vazifalar: {count}")
+    except (httpx.HTTPError, KeyError, ValueError, RuntimeError):
+        await message.answer("Tiklashda xatolik. Qayta urinib ko‘ring.")
 
 @router.callback_query(F.data == "studio:account")
 async def account(query: CallbackQuery):
@@ -114,6 +126,15 @@ def dispatcher():
 @app.get("/")
 async def health():
     return {"status": "ok"}
+
+@app.get("/api/maintenance/expire")
+async def expire(request: Request):
+    secret = os.getenv("CRON_SECRET", "")
+    if not secret or not compare_digest(request.headers.get("Authorization", ""), "Bearer " + secret):
+        raise HTTPException(403)
+    async with httpx.AsyncClient() as client:
+        count = await Database(client).expire_queued_jobs()
+    return {"expired": count}
 
 @app.post("/api/telegram")
 async def webhook(request: Request):
