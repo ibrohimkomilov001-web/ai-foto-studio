@@ -107,16 +107,22 @@ class PollinationsProvider:
         headers = {}
         if os.getenv("POLLINATIONS_TOKEN"):
             headers["Authorization"] = "Bearer " + os.environ["POLLINATIONS_TOKEN"]
-        for attempt in range(4):
+        import re
+        import time
+        deadline = time.monotonic() + float(os.getenv("POLLINATIONS_MAX_WAIT", "100"))
+        while True:
             try:
                 response = await self.client.get(url, params=params, headers=headers, timeout=90.0,
                                                  follow_redirects=True)
             except httpx.HTTPError as exc:
                 raise ProviderUnavailable("Pollinations request failed") from exc
-            if response.status_code in (429, 502, 503) and attempt < 3:
-                # The free tier is often briefly at capacity; it asks callers to retry after ~10 seconds.
-                await asyncio.sleep(11)
-                continue
+            if response.status_code in (402, 429, 502, 503):
+                # Anonymous tier: busy (503) or per-IP limit (402/429) with "Retry after Ns".
+                match = re.search(r"[Rr]etry after (\d+)\s*s", response.text)
+                wait = min(int(match.group(1)) + 2 if match else 11, 50)
+                if time.monotonic() + wait < deadline:
+                    await asyncio.sleep(wait)
+                    continue
             if response.is_error:
                 logger.error("Pollinations HTTP %s: %s", response.status_code, response.text[:300])
                 raise ProviderUnavailable(f"Pollinations HTTP {response.status_code}")
@@ -124,7 +130,6 @@ class PollinationsProvider:
             if mime is None or not 0 < len(response.content) <= 20_000_000:
                 raise ProviderUnavailable("Pollinations returned no image")
             return ImageResult(response.content, mime)
-        raise ProviderUnavailable("Pollinations is at capacity")
 
 
 class FallbackProvider:

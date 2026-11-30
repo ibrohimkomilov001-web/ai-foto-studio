@@ -176,3 +176,17 @@ class FreeProviderTests(unittest.IsolatedAsyncioTestCase):
     def test_photo_jobs_use_gateway_only(self):
         from app.gateway import GatewayProvider, provider_for
         self.assertIsInstance(provider_for(httpx.AsyncClient(), "m", True), GatewayProvider)
+
+
+class PollinationsRetryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_waits_for_free_limit(self):
+        from app.ai import ImageRequest
+        from app.gateway import PollinationsProvider
+        responses = iter([httpx.Response(402, text='{"message":"Free limit reached. Retry after 31s"}'),
+                          httpx.Response(200, content=b"\\xff\\xd8\\xff\\xe0x")])
+        sleep = AsyncMock()
+        with patch.dict(os.environ, {"AI_GATEWAY_API_KEY": "", "VERCEL_OIDC_TOKEN": ""}), patch("asyncio.sleep", sleep):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: next(responses))) as client:
+                result = await PollinationsProvider(client).generate(ImageRequest("apple"))
+        self.assertEqual(result.mime_type, "image/jpeg")
+        sleep.assert_awaited_once_with(33)
