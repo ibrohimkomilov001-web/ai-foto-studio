@@ -63,9 +63,69 @@ async def terms_page():
 
 
 def require_cron(request: Request) -> None:
-    secret = os.getenv("CRON_SECRET", "")
-    if not secret or not compare_digest(request.headers.get("Authorization", ""), "Bearer " + secret):
+    header = request.headers.get("Authorization", "")
+    secrets = [s for s in (os.getenv("CRON_SECRET", ""), os.getenv("SETUP_SECRET", "")) if len(s) >= 16]
+    if not any(compare_digest(header, "Bearer " + s) for s in secrets):
         raise HTTPException(403)
+
+
+REQUIRED_ENV = ["BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET", "ADMIN_IDS", "SUPABASE_URL", "SUPABASE_SECRET_KEY",
+                "UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN", "APP_BASE_URL"]
+GENERATION_ENV = ["AI_GATEWAY_API_KEY", "QSTASH_TOKEN", "QSTASH_CURRENT_SIGNING_KEY", "QSTASH_NEXT_SIGNING_KEY"]
+COMMANDS = {
+    "uz": [("start", "Asosiy menyu"), ("help", "Yordam"), ("paysupport", "To‘lov yordami"),
+           ("privacy", "Maxfiylik siyosati"), ("terms", "Foydalanish shartlari")],
+    "ru": [("start", "Главное меню"), ("help", "Помощь"), ("paysupport", "Помощь с оплатой"),
+           ("privacy", "Конфиденциальность"), ("terms", "Условия")],
+    "en": [("start", "Main menu"), ("help", "Help"), ("paysupport", "Payment support"),
+           ("privacy", "Privacy policy"), ("terms", "Terms of use")],
+}
+
+
+async def configure_telegram() -> dict:
+    """Idempotently register the webhook, bot commands and the QStash recovery schedule."""
+    import re
+    from aiogram.types import BotCommand
+    result: dict = {"missing_env": [k for k in REQUIRED_ENV if not os.getenv(k)],
+                    "missing_generation_env": [k for k in GENERATION_ENV if not os.getenv(k)],
+                    "generation_enabled_env": os.getenv("GENERATION_ENABLED", "false")}
+    secret = os.getenv("TELEGRAM_WEBHOOK_SECRET", "")
+    if not os.getenv("BOT_TOKEN") or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", secret):
+        result["telegram"] = "not_configured"
+        return result
+    target = os.getenv("APP_BASE_URL", "https://ai-foto-studio.vercel.app").rstrip("/") + "/api/telegram"
+    async with make_bot().context() as bot:
+        info = await bot.get_webhook_info()
+        if info.url != target or set(info.allowed_updates or []) != set(ALLOWED_UPDATES):
+            await bot.set_webhook(url=target, secret_token=secret, allowed_updates=ALLOWED_UPDATES,
+                                  drop_pending_updates=False)
+        for lang, items in COMMANDS.items():
+            await bot.set_my_commands([BotCommand(command=c, description=d) for c, d in items],
+                                      language_code=None if lang == "uz" else lang)
+        info = await bot.get_webhook_info()
+        me = await bot.me()
+        result.update(telegram="ok" if info.url == target else "not_registered", bot=me.username,
+                      allowed_updates=info.allowed_updates, pending_updates=info.pending_update_count,
+                      last_error=info.last_error_message)
+    if os.getenv("QSTASH_TOKEN") and len(os.getenv("CRON_SECRET", "")) >= 16:
+        base = os.getenv("QSTASH_URL", "https://qstash-eu-central-1.upstash.io").rstrip("/")
+        app_url = os.getenv("APP_BASE_URL", "").rstrip("/")
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.post(base + "/v2/schedules/" + app_url + "/api/maintenance/expire", headers={
+                    "Authorization": "Bearer " + os.environ["QSTASH_TOKEN"], "Upstash-Cron": "*/10 * * * *",
+                    "Upstash-Method": "GET", "Upstash-Schedule-Id": "ai-foto-studio-expire",
+                    "Upstash-Forward-Authorization": "Bearer " + os.environ["CRON_SECRET"]}, timeout=10.0)
+                result["recovery_schedule"] = "ok" if response.is_success else f"http_{response.status_code}"
+        except httpx.HTTPError:
+            result["recovery_schedule"] = "failed"
+    return result
+
+
+@app.post("/api/maintenance/setup")
+async def setup(request: Request):
+    require_cron(request)
+    return await configure_telegram()
 
 
 @app.get("/api/maintenance/expire")
@@ -83,7 +143,11 @@ async def daily(request: Request):
         db = Database(client)
         expired = await db.expire_queued_jobs()
         cleaned = await db.cleanup_old_data()
-    return {"expired": expired, "cleanup": cleaned}
+    try:
+        telegram = (await configure_telegram()).get("telegram")
+    except Exception as exc:
+        telegram = "error: " + type(exc).__name__
+    return {"expired": expired, "cleanup": cleaned, "telegram": telegram}
 
 
 @app.post("/api/telegram")

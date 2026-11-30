@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from app import main as app_main
 from tests.helpers import FakeStore
 
-ENV = {"TELEGRAM_WEBHOOK_SECRET": "s3cret", "BOT_TOKEN": "42:TEST", "CRON_SECRET": "cron"}
+ENV = {"TELEGRAM_WEBHOOK_SECRET": "s3cret", "BOT_TOKEN": "42:TEST", "CRON_SECRET": "cron-secret-0123456789"}
 
 
 class WebhookTests(unittest.TestCase):
@@ -49,11 +49,18 @@ class WebhookTests(unittest.TestCase):
 
     def test_cron_requires_secret(self):
         self.assertEqual(self.client.get("/api/maintenance/daily").status_code, 403)
-        with patch("app.main.Database") as db:
+        with patch("app.main.Database") as db, patch("app.main.configure_telegram", AsyncMock(return_value={"telegram": "ok"})):
             db.return_value.expire_queued_jobs = AsyncMock(return_value=1)
             db.return_value.cleanup_old_data = AsyncMock(return_value={"anonymized_generations": 0})
-            response = self.client.get("/api/maintenance/daily", headers={"Authorization": "Bearer cron"})
-        self.assertEqual(response.json()["expired"], 1)
+            response = self.client.get("/api/maintenance/daily", headers={"Authorization": "Bearer cron-secret-0123456789"})
+        self.assertEqual(response.json(), {"expired": 1, "cleanup": {"anonymized_generations": 0}, "telegram": "ok"})
+
+    def test_setup_requires_strong_secret(self):
+        with patch.dict(os.environ, {"CRON_SECRET": "short", "SETUP_SECRET": ""}):
+            self.assertEqual(self.client.post("/api/maintenance/setup", headers={"Authorization": "Bearer short"}).status_code, 403)
+        with patch("app.main.configure_telegram", AsyncMock(return_value={"telegram": "ok"})):
+            response = self.client.post("/api/maintenance/setup", headers={"Authorization": "Bearer cron-secret-0123456789"})
+        self.assertEqual(response.json(), {"telegram": "ok"})
 
 
 class LegalPagesTests(unittest.TestCase):
