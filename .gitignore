@@ -4,3 +4,4 @@
 .venv/
 __pycache__/
 .vercel/
+smoke-result.*
