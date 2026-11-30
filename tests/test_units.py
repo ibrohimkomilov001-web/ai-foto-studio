@@ -173,9 +173,14 @@ class FreeProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.mime_type, "image/jpeg")
         self.assertEqual(seen, ["ai-gateway.vercel.sh", "ai-gateway.vercel.sh", "image.pollinations.ai"])
 
-    def test_photo_jobs_use_gateway_only(self):
-        from app.gateway import GatewayProvider, provider_for
-        self.assertIsInstance(provider_for(httpx.AsyncClient(), "m", True), GatewayProvider)
+    def test_photo_jobs_never_use_pollinations(self):
+        from app.gateway import CloudflareProvider, GatewayProvider, provider_for
+        with patch.dict(os.environ, {"CLOUDFLARE_ACCOUNT_ID": "", "CLOUDFLARE_API_TOKEN": ""}):
+            chain = provider_for(httpx.AsyncClient(), "m", True).providers
+            self.assertEqual([type(p) for p in chain], [GatewayProvider])
+        with patch.dict(os.environ, {"CLOUDFLARE_ACCOUNT_ID": "a", "CLOUDFLARE_API_TOKEN": "t"}):
+            chain = provider_for(httpx.AsyncClient(), "m", True).providers
+            self.assertEqual([type(p) for p in chain], [CloudflareProvider, GatewayProvider])
 
 
 class PollinationsRetryTests(unittest.IsolatedAsyncioTestCase):
@@ -190,3 +195,47 @@ class PollinationsRetryTests(unittest.IsolatedAsyncioTestCase):
                 result = await PollinationsProvider(client).generate(ImageRequest("apple"))
         self.assertEqual(result.mime_type, "image/jpeg")
         sleep.assert_awaited_once_with(33)
+
+
+class CloudflareTests(unittest.IsolatedAsyncioTestCase):
+    def jpeg(self, size):
+        import io
+        from PIL import Image
+        out = io.BytesIO()
+        Image.new("RGB", size, (200, 30, 30)).save(out, format="JPEG")
+        return out.getvalue()
+
+    async def test_edit_sends_resized_input_and_decodes_json(self):
+        import base64
+        from PIL import Image
+        import io
+        from app.ai import ImageRequest
+        from app.gateway import CloudflareProvider
+        seen = {}
+        result_jpeg = self.jpeg((64, 64))
+        def handler(request):
+            seen["url"] = str(request.url)
+            seen["auth"] = request.headers["Authorization"]
+            body = request.content
+            seen["has_image"] = b'name="input_image_0"' in body
+            start = body.index(b"\xff\xd8\xff")
+            seen["size"] = Image.open(io.BytesIO(body[start:])).size
+            return httpx.Response(200, json={"result": {"image": base64.b64encode(result_jpeg).decode()}, "success": True})
+        env = {"CLOUDFLARE_ACCOUNT_ID": "acc", "CLOUDFLARE_API_TOKEN": "tok", "AI_GATEWAY_API_KEY": "", "VERCEL_OIDC_TOKEN": ""}
+        with patch.dict(os.environ, env):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                result = await CloudflareProvider(client).generate(ImageRequest("make it blue", self.jpeg((2000, 1000))))
+        self.assertEqual(result.data, result_jpeg)
+        self.assertIn("/accounts/acc/ai/run/@cf/black-forest-labs/flux-2-klein-4b", seen["url"])
+        self.assertEqual(seen["auth"], "Bearer tok")
+        self.assertTrue(seen["has_image"])
+        self.assertEqual(seen["size"], (512, 256))
+
+    async def test_error_raises_provider_unavailable(self):
+        from app.ai import ImageRequest, ProviderUnavailable
+        from app.gateway import CloudflareProvider
+        env = {"CLOUDFLARE_ACCOUNT_ID": "acc", "CLOUDFLARE_API_TOKEN": "tok", "AI_GATEWAY_API_KEY": ""}
+        with patch.dict(os.environ, env):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(429, text="limit"))) as client:
+                with self.assertRaises(ProviderUnavailable):
+                    await CloudflareProvider(client).generate(ImageRequest("apple"))

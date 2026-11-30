@@ -149,13 +149,75 @@ class FallbackProvider:
 
 
 def provider_for(client: httpx.AsyncClient, model: str, has_source: bool, token: str | None = None):
-    """Photo jobs need Gemini; text-to-image prefers the configured order (AI_TEXT_PROVIDER=auto|gateway|pollinations)."""
+    """Order: free Cloudflare (if configured) -> Gemini via AI Gateway -> free Pollinations (text only).
+    AI_TEXT_PROVIDER=gateway|pollinations|cloudflare forces a single provider for text-to-image."""
     gateway = GatewayProvider(client, model, token)
+    chain = [CloudflareProvider(client, token)] if cloudflare_configured() else []
     if has_source:
-        return gateway
+        return FallbackProvider(*chain, gateway)
     mode = os.getenv("AI_TEXT_PROVIDER", "auto").lower()
     if mode == "gateway":
         return gateway
     if mode == "pollinations":
         return PollinationsProvider(client, token)
-    return FallbackProvider(gateway, PollinationsProvider(client, token))
+    if mode == "cloudflare":
+        return CloudflareProvider(client, token)
+    return FallbackProvider(*chain, gateway, PollinationsProvider(client, token))
+
+def cloudflare_configured() -> bool:
+    return bool(os.getenv("CLOUDFLARE_ACCOUNT_ID") and os.getenv("CLOUDFLARE_API_TOKEN"))
+
+
+def fit_image(data: bytes, max_side: int) -> bytes:
+    """Downscale an image to fit max_side x max_side and re-encode it as JPEG."""
+    import io
+    from PIL import Image, ImageOps
+    with Image.open(io.BytesIO(data)) as img:
+        img = ImageOps.exif_transpose(img).convert("RGB")
+        img.thumbnail((max_side, max_side))
+        out = io.BytesIO()
+        img.save(out, format="JPEG", quality=92)
+        return out.getvalue()
+
+
+class CloudflareProvider:
+    """Cloudflare Workers AI (FLUX.2 klein): free daily allocation, text-to-image and photo editing."""
+
+    def __init__(self, client: httpx.AsyncClient, token: str | None = None):
+        self.client = client
+        self.token = token
+        self.model = os.getenv("CF_IMAGE_MODEL", "@cf/black-forest-labs/flux-2-klein-4b")
+
+    async def generate(self, request: ImageRequest) -> ImageResult:
+        import secrets
+        account, api_token = os.getenv("CLOUDFLARE_ACCOUNT_ID", ""), os.getenv("CLOUDFLARE_API_TOKEN", "")
+        if not account or not api_token:
+            raise ProviderUnavailable("Cloudflare is not configured")
+        prompt = await english_prompt(self.client, request.prompt, self.token)
+        url = f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/{self.model}"
+        fields = {"prompt": (None, prompt[:2000]), "width": (None, "1024"), "height": (None, "1024"),
+                  "seed": (None, str(secrets.randbelow(2**31)))}
+        if request.source:
+            # FLUX.2 on Workers AI accepts input images up to 512x512.
+            fields["input_image_0"] = ("input.jpg", fit_image(request.source, 512), "image/jpeg")
+        try:
+            response = await self.client.post(url, headers={"Authorization": "Bearer " + api_token},
+                                              files=fields, timeout=120.0)
+        except httpx.HTTPError as exc:
+            raise ProviderUnavailable("Cloudflare request failed") from exc
+        if response.is_error:
+            logger.error("Cloudflare HTTP %s: %s", response.status_code, response.text[:500])
+            raise ProviderUnavailable(f"Cloudflare HTTP {response.status_code}")
+        raw = response.content
+        if response.headers.get("content-type", "").startswith("application/json"):
+            try:
+                body = response.json()
+                image = (body.get("result") or {}).get("image") or body.get("image")
+                raw = base64.b64decode(image, validate=False) if image else b""
+            except (ValueError, TypeError, AttributeError):
+                raw = b""
+        mime = detect_mime(raw)
+        if mime is None or not 0 < len(raw) <= 20_000_000:
+            logger.error("Cloudflare returned no image: %s", response.text[:300])
+            raise ProviderUnavailable("Cloudflare returned no image")
+        return ImageResult(raw, mime)
