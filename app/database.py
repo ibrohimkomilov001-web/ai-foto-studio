@@ -66,3 +66,6 @@ class Database:
         response.raise_for_status()
         rows = response.json()
         return rows[0] if rows else None
+
+    async def expire_queued_jobs(self) -> int:
+        return await self._rpc("expire_queued_jobs", {})
