@@ -242,6 +242,24 @@ def dispatcher():
 
 @app.get("/")
 async def health():
+    if os.getenv("BOOTSTRAP_TELEGRAM", "false") == "true":
+        # Temporary deployment-controlled activation; no caller-supplied URL or credentials.
+        import re
+        from aiogram.exceptions import TelegramAPIError
+        secret = os.getenv("TELEGRAM_WEBHOOK_SECRET", "")
+        target = "https://ai-foto-studio.vercel.app/api/telegram"
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", secret):
+            return {"status": "ok", "telegram": "invalid_webhook_secret"}
+        try:
+            async with Bot(os.environ["BOT_TOKEN"]).context() as bot:
+                info = await bot.get_webhook_info()
+                if info.url != target or os.getenv("BOOTSTRAP_FORCE", "false") == "true":
+                    await bot.set_webhook(url=target, secret_token=secret,
+                        allowed_updates=["message", "callback_query"], drop_pending_updates=False)
+                info = await bot.get_webhook_info()
+                return {"status": "ok", "telegram": "registered" if info.url == target else "not_registered"}
+        except (TelegramAPIError, KeyError, ValueError):
+            return {"status": "ok", "telegram": "activation_failed"}
     return {"status": "ok"}
 
 @app.get("/api/maintenance/expire")
