@@ -1,5 +1,8 @@
 import os
 from app.database import Database
+from app.delivery import generate_and_deliver
+from app.gateway import GatewayProvider
+from aiogram import Bot
 from typing import Awaitable, Callable
 from uuid import UUID
 from fastapi import APIRouter, Request, HTTPException
@@ -45,5 +48,13 @@ async def generate(request: Request):
         verify_job(request.headers.get("Upstash-Signature", ""), body)
     except Exception:
         raise HTTPException(403, "Invalid job signature or payload") from None
-    # Fail closed until job input persistence, quota and delivery are wired.
+    # Fail closed until durable input storage and global quota are deployed.
     raise HTTPException(503, "Generation worker disabled")
+
+async def execute_image_job(db: Database, bot: Bot, provider: GatewayProvider,
+                            job_id: UUID, user_id: int, file_id: str, prompt: str) -> str:
+    """Internal orchestration; caller must load trusted job data and reserve quota."""
+    async def perform():
+        await generate_and_deliver(bot, provider, user_id, file_id, prompt)
+    return await process_reserved_job(db, job_id, perform)
+
