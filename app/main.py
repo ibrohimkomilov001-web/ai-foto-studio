@@ -10,7 +10,7 @@ from aiogram import Bot, Dispatcher, Router, F
 from aiogram.filters import CommandStart, Command
 from app.config import is_admin
 from aiogram.types import Message, Update, CallbackQuery
-from app.menu import main_menu
+from app.menu import main_menu, admin_menu
 from functools import lru_cache
 
 from app.worker import router as worker_router
@@ -36,7 +36,7 @@ async def admin(message: Message):
     if message.chat.type != "private" or not message.from_user or not is_admin(message.from_user.id):
         await message.answer("Ruxsat yo‘q.")
         return
-    await message.answer("AI Foto Studio — Admin panel\n\n/stats — statistika\n/limit [MIQDOR] — kunlik limit\n/balance ID — foydalanuvchi balansi\n/credits ID MIQDOR — kredit qo‘shish yoki ayirish\n/recover — 30 daqiqadan oshgan navbatdagi vazifalarni bekor qilish va kreditlarni qaytarish.")
+    await message.answer("AI Foto Studio — Admin panel\n\n/stats — statistika\n/limit [MIQDOR] — kunlik limit\n/balance ID — foydalanuvchi balansi\n/credits ID MIQDOR — kredit qo‘shish yoki ayirish\n/recover — 30 daqiqadan oshgan navbatdagi vazifalarni bekor qilish va kreditlarni qaytarish.", reply_markup=admin_menu())
 
 @router.message(Command("limit"))
 async def admin_limit(message: Message):
@@ -136,6 +136,36 @@ async def recover(message: Message):
         await message.answer(f"Tiklangan vazifalar: {count}")
     except (httpx.HTTPError, KeyError, ValueError, RuntimeError):
         await message.answer("Tiklashda xatolik. Qayta urinib ko‘ring.")
+
+@router.callback_query(F.data.startswith("admin:"))
+async def admin_action(query: CallbackQuery):
+    if not isinstance(query.message, Message) or query.message.chat.type != "private" or not is_admin(query.from_user.id):
+        await query.answer("Ruxsat yo‘q.", show_alert=True)
+        return
+    await query.answer()
+    action = query.data
+    try:
+        if action == "admin:balance":
+            text = "Balansni ko‘rish: /balance TELEGRAM_ID"
+        elif action == "admin:credits":
+            text = "Kredit qo‘shish: /credits ID 10\nKredit ayirish: /credits ID -10"
+        elif action == "admin:recover":
+            text = "30 daqiqadan oshgan navbatdagi vazifalarni bekor qilish uchun /recover buyrug‘ini yuboring."
+        elif action == "admin:limit":
+            async with httpx.AsyncClient() as client:
+                limit = await Database(client).daily_limit()
+            text = f"Kunlik limit: {limit}\nO‘zgartirish: /limit MIQDOR"
+        elif action == "admin:stats":
+            async with httpx.AsyncClient() as client:
+                s = await Database(client).statistics()
+            text = (f"Foydalanuvchilar: {s['users']}\nNavbatda: {s['queued']}\n"
+                    f"Jarayonda: {s['running']}\nYakunlangan: {s['succeeded']}\n"
+                    f"Xatoliklar: {s['failed']}\nTo‘lovlar: {s['payments']}\nReferallar: {s['referrals']}")
+        else:
+            return
+        await query.message.answer(text, reply_markup=admin_menu())
+    except (httpx.HTTPError, KeyError, ValueError, RuntimeError):
+        await query.message.answer("Ma’lumot olishda xatolik.")
 
 @router.callback_query(F.data == "studio:account")
 async def account(query: CallbackQuery):
