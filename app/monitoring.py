@@ -11,7 +11,8 @@ logger = logging.getLogger("ai_foto_studio")
 
 
 async def report_error(bot: Bot | None, store: RedisStore | None, where: str, exc: BaseException) -> None:
-    logger.error("%s: %s", where, "".join(traceback.format_exception(exc)))
+    # Summary first so truncated log viewers still show the cause.
+    logger.error("%s: %s: %s\n%s", where, type(exc).__name__, exc, "".join(traceback.format_exception(exc)))
     if bot is None:
         return
     signature = hashlib.sha256(f"{where}:{type(exc).__name__}:{exc}".encode()).hexdigest()[:16]

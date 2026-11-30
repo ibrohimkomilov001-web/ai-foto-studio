@@ -55,3 +55,12 @@ class AuthHeaderTests(unittest.TestCase):
     def test_new_secret_key_only_apikey(self):
         with patch.dict(os.environ, {**ENV, "SUPABASE_SECRET_KEY": "sb_secret_x"}):
             self.assertNotIn("Authorization", Database(httpx.AsyncClient()).headers)
+
+
+class VoidRpcTests(unittest.IsolatedAsyncioTestCase):
+    async def test_void_rpc_returns_none(self):
+        def handler(request):
+            return httpx.Response(204)
+        with patch.dict(os.environ, ENV):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                self.assertIsNone(await Database(client)._rpc("kv_del", {"p_keys": ["a"]}))

@@ -27,7 +27,8 @@ class Database:
     async def _rpc(self, name: str, args: dict, timeout: float = 8.0):
         response = await self.client.post(self.url + "/rpc/" + name, headers=self.headers, json=args, timeout=timeout)
         response.raise_for_status()
-        return response.json()
+        # Functions returning void answer 204 with an empty body.
+        return response.json() if response.content.strip() else None
 
     async def _select(self, table: str, params: dict, timeout: float = 8.0) -> list[dict]:
         response = await self.client.get(self.url + "/" + table, params=params, headers=self.headers, timeout=timeout)
