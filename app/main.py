@@ -10,7 +10,10 @@ from aiogram.types import Message, Update, CallbackQuery
 from app.menu import main_menu
 from functools import lru_cache
 
+from app.worker import router as worker_router
+
 app = FastAPI()
+app.include_router(worker_router)
 router = Router()
 
 @router.message(CommandStart(), F.chat.type == "private")
