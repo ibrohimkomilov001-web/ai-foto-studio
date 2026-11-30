@@ -10,7 +10,7 @@ from fastapi.responses import HTMLResponse
 from app import legal
 from app.database import Database
 from app.fsm_storage import UpstashStorage
-from app.handlers import admin, fallback, generation, payments, user
+from app.handlers import admin, fallback, generation, menu, payments, user
 from app.middlewares import ContextMiddleware
 from app.monitoring import report_error
 from app.redis_store import RedisStore, current_client, make_store
@@ -42,7 +42,7 @@ async def on_error(event: ErrorEvent, bot, store: RedisStore | None = None):
 def dispatcher() -> Dispatcher:
     dp = Dispatcher(storage=UpstashStorage())
     dp.update.outer_middleware(ContextMiddleware())
-    dp.include_routers(admin.router, payments.router, user.router, generation.router, fallback.router)
+    dp.include_routers(menu.router, admin.router, payments.router, user.router, generation.router, fallback.router)
     dp.errors.register(on_error)
     return dp
 

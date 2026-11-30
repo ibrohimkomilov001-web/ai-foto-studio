@@ -1,4 +1,4 @@
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton as B
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton as B, KeyboardButton, ReplyKeyboardMarkup
 from app.i18n import LANGUAGES, t
 from app.prompts import BACKGROUNDS, STYLES, TEMPLATES, label
 
@@ -7,17 +7,27 @@ def _rows(buttons: list[B], width: int = 2) -> list[list[B]]:
     return [buttons[i:i + width] for i in range(0, len(buttons), width)]
 
 
-def main_menu(lang: str) -> InlineKeyboardMarkup:
-    def b(key, data):
-        return B(text=t(lang, key), callback_data=data)
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [b("btn_generate", "gen:generate"), b("btn_edit", "gen:edit")],
-        [b("btn_photoshoot", "gen:photoshoot"), b("btn_template", "gen:template")],
-        [b("btn_enhance", "gen:enhance"), b("btn_restore", "gen:restore")],
-        [b("btn_background", "gen:background"), b("btn_remove_bg", "gen:remove_bg")],
-        [b("btn_account", "u:account"), b("btn_buy", "u:buy")],
-        [b("btn_referral", "u:referral"), b("btn_help", "u:help")],
-    ])
+# Persistent bottom keyboard: label key -> action (same actions as the inline callbacks).
+MENU_LAYOUT = [
+    [("btn_generate", "gen:generate"), ("btn_edit", "gen:edit")],
+    [("btn_photoshoot", "gen:photoshoot"), ("btn_template", "gen:template")],
+    [("btn_enhance", "gen:enhance"), ("btn_restore", "gen:restore")],
+    [("btn_background", "gen:background"), ("btn_remove_bg", "gen:remove_bg")],
+    [("btn_account", "u:account"), ("btn_buy", "u:buy")],
+    [("btn_referral", "u:referral"), ("btn_help", "u:help")],
+]
+
+
+def menu_actions() -> dict[str, str]:
+    """Map every localized button label to its action."""
+    from app.i18n import LANGUAGES
+    return {t(code, key): action for row in MENU_LAYOUT for key, action in row for code in LANGUAGES}
+
+
+def main_menu(lang: str) -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text=t(lang, key)) for key, _ in row] for row in MENU_LAYOUT],
+        resize_keyboard=True, is_persistent=True, input_field_placeholder="AI Foto Studio")
 
 
 def account_menu(lang: str) -> InlineKeyboardMarkup:

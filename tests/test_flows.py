@@ -54,6 +54,31 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(db.register_user.call_args.args[-1], 555)
         self.assertIn("AI Foto Studio", self.session.texts()[-1])
 
+    async def test_start_shows_persistent_reply_keyboard(self):
+        from aiogram.types import ReplyKeyboardMarkup
+        db = make_db()
+        await self.feed(message_update(50, "/start"), db)
+        markup = self.session.named("SendMessage")[-1].reply_markup
+        self.assertIsInstance(markup, ReplyKeyboardMarkup)
+        self.assertTrue(markup.is_persistent)
+        self.assertEqual(markup.keyboard[0][0].text, "🎨 Matndan rasm")
+
+    async def test_reply_button_overrides_open_step(self):
+        db = make_db()
+        await self.feed(callback_update(51, "u:promo"), db)
+        await self.feed(message_update(52, "🎨 Matndan rasm"), db)
+        db.redeem_promo.assert_not_awaited()
+        self.assertIn("Qanday rasm", self.session.texts()[-1])
+        with patch("app.handlers.generation.JobPublisher") as publisher:
+            publisher.return_value.publish = AsyncMock(return_value="m1")
+            await self.feed(message_update(53, "a cat in space"), db)
+        self.assertEqual(db.reserve_job.call_args.args[3], "generate")
+
+    async def test_reply_button_other_language(self):
+        db = make_db()
+        await self.feed(message_update(54, "💎 Купить кредиты"), db)
+        self.assertEqual(self.session.named("SendMessage")[-1].reply_markup.inline_keyboard[0][0].callback_data, "buy:start")
+
     async def test_banned_user_is_blocked(self):
         db = make_db(register_user={"language": "uz", "is_banned": True})
         await self.feed(message_update(2, "/start"), db)

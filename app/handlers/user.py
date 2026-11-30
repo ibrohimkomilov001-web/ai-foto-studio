@@ -77,7 +77,11 @@ async def help_command(message: Message, lang: str = "uz"):
 @router.callback_query(F.data == "u:help")
 async def help_callback(query: CallbackQuery, lang: str = "uz"):
     await query.answer()
-    await query.message.answer(t(lang, "help"), reply_markup=account_menu(lang))
+    await send_help(query.message, lang)
+
+
+async def send_help(message: Message, lang: str):
+    await message.answer(t(lang, "help"), reply_markup=account_menu(lang))
 
 
 @router.message(Command("privacy"))
@@ -102,13 +106,17 @@ async def paysupport(message: Message, state: FSMContext, lang: str = "uz"):
 @router.callback_query(F.data == "u:account")
 async def account(query: CallbackQuery, db: Database, lang: str = "uz"):
     await query.answer()
-    p = await db.user_profile(query.from_user.id) or {}
+    await send_account(query.message, query.from_user.id, db, lang)
+
+
+async def send_account(message: Message, user_id: int, db: Database, lang: str):
+    p = await db.user_profile(user_id) or {}
     premium = t(lang, "premium_none")
     if p.get("premium_until"):
         until = datetime.fromisoformat(p["premium_until"].replace("Z", "+00:00"))
         if until > datetime.now(until.tzinfo):
             premium = t(lang, "premium_until", date=until.strftime("%d.%m.%Y"))
-    await query.message.answer(t(lang, "account", id=query.from_user.id, credits=p.get("credits", 0), premium=premium,
+    await message.answer(t(lang, "account", id=user_id, credits=p.get("credits", 0), premium=premium,
                                  generations=p.get("succeeded", 0), invited=p.get("invited", 0),
                                  discount=p.get("discount_percent", 0)), reply_markup=account_menu(lang))
 
@@ -170,9 +178,13 @@ async def payments(query: CallbackQuery, db: Database, lang: str = "uz"):
 @router.callback_query(F.data == "u:referral")
 async def referral(query: CallbackQuery, db: Database, bot: Bot, settings: dict, lang: str = "uz"):
     await query.answer()
-    p = await db.user_profile(query.from_user.id) or {}
-    link = f"https://t.me/{await bot_username(bot)}?start=ref_{query.from_user.id}"
-    await query.message.answer(t(lang, "referral", bonus=settings.get("referral_bonus", 0),
+    await send_referral(query.message, query.from_user.id, db, bot, settings, lang)
+
+
+async def send_referral(message: Message, user_id: int, db: Database, bot: Bot, settings: dict, lang: str):
+    p = await db.user_profile(user_id) or {}
+    link = f"https://t.me/{await bot_username(bot)}?start=ref_{user_id}"
+    await message.answer(t(lang, "referral", bonus=settings.get("referral_bonus", 0),
                                  new_bonus=settings.get("referral_new_bonus", 0), link=link,
                                  invited=p.get("invited", 0), rewarded=p.get("invited_rewarded", 0)),
                                reply_markup=referral_menu(lang, link))

@@ -50,25 +50,27 @@ def valid_text(text: str | None) -> bool:
 
 @router.callback_query(F.data.startswith("gen:"))
 async def choose_kind(query: CallbackQuery, state: FSMContext, settings: dict, lang: str = "uz"):
-    kind = query.data.split(":", 1)[1]
-    if kind not in KINDS:
-        await query.answer()
-        return
     await query.answer()
+    await start_kind(query.message, state, settings, lang, query.data.split(":", 1)[1])
+
+
+async def start_kind(message: Message, state: FSMContext, settings: dict, lang: str, kind: str):
+    if kind not in KINDS:
+        return
     await state.clear()
     cost = cost_of(settings, kind)
     if kind == "generate":
         await state.set_state(Gen.prompt)
-        await query.message.answer(t(lang, "ask_prompt", cost=cost), reply_markup=cancel_menu(lang))
+        await message.answer(t(lang, "ask_prompt", cost=cost), reply_markup=cancel_menu(lang))
     elif kind == "photoshoot":
-        await query.message.answer(t(lang, "choose_style"), reply_markup=styles_menu(lang))
+        await message.answer(t(lang, "choose_style"), reply_markup=styles_menu(lang))
     elif kind == "template":
-        await query.message.answer(t(lang, "choose_template"), reply_markup=templates_menu(lang))
+        await message.answer(t(lang, "choose_template"), reply_markup=templates_menu(lang))
     else:
         await state.set_state(Gen.photo)
         await state.update_data(kind=kind)
         key = "ask_photo_caption" if kind == "edit" else "ask_photo"
-        await query.message.answer(t(lang, key, cost=cost), reply_markup=cancel_menu(lang))
+        await message.answer(t(lang, key, cost=cost), reply_markup=cancel_menu(lang))
 
 
 @router.callback_query(F.data.startswith("style:") | F.data.startswith("tpl:"))

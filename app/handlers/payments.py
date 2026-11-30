@@ -16,13 +16,17 @@ router = Router(name="payments")
 @router.callback_query(F.data == "u:buy")
 async def show_packages(query: CallbackQuery, db: Database, settings: dict, lang: str = "uz"):
     await query.answer()
+    await send_packages(query.message, query.from_user.id, db, settings, lang)
+
+
+async def send_packages(message: Message, user_id: int, db: Database, settings: dict, lang: str):
     packages = await db.packages()
     if not packages:
-        await query.message.answer(t(lang, "no_packages"), reply_markup=back_menu(lang))
+        await message.answer(t(lang, "no_packages"), reply_markup=back_menu(lang))
         return
-    discount = effective_discount(await db.user_discount(query.from_user.id), settings.get("global_discount"))
+    discount = effective_discount(await db.user_discount(user_id), settings.get("global_discount"))
     note = t(lang, "discount_note", percent=discount) if discount else ""
-    await query.message.answer(t(lang, "buy_title", discount=note), reply_markup=packages_menu(lang, packages, discount))
+    await message.answer(t(lang, "buy_title", discount=note), reply_markup=packages_menu(lang, packages, discount))
 
 
 @router.callback_query(F.data.startswith("buy:"))
