@@ -2,28 +2,45 @@ import base64
 import os
 import httpx
 from app.ai import ImageRequest, ImageResult, ProviderUnavailable
+from app.config import default_model
+
+MAX_SOURCE = 7_000_000
+SIGNATURES = ((b"\xff\xd8\xff", "image/jpeg"), (b"\x89PNG\r\n\x1a\n", "image/png"))
+
+
+def detect_mime(data: bytes) -> str | None:
+    for magic, mime in SIGNATURES:
+        if data.startswith(magic):
+            return mime
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
 
 class GatewayProvider:
-    def __init__(self, client: httpx.AsyncClient):
+    """Vercel AI Gateway (OpenAI-compatible chat completions with image output)."""
+
+    def __init__(self, client: httpx.AsyncClient, model: str | None = None):
         self.client = client
+        self.model = model or default_model()
 
     async def generate(self, request: ImageRequest) -> ImageResult:
         key = os.getenv("AI_GATEWAY_API_KEY")
-        if not key or not request.prompt.strip() or len(request.prompt) > 2000:
+        if not key or not request.prompt.strip() or len(request.prompt) > 4000:
             raise ProviderUnavailable("Missing configuration or invalid prompt")
         content = [{"type": "text", "text": request.prompt}]
         if request.source:
-            if len(request.source) > 4_000_000 or not request.source.startswith(b"\xff\xd8\xff"):
-                raise ValueError("Only JPEG images up to 4 MB are supported")
-            content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(request.source).decode("ascii")}})
+            mime = detect_mime(request.source)
+            if len(request.source) > MAX_SOURCE or mime is None:
+                raise ValueError("Only JPEG, PNG or WEBP images up to 7 MB are supported")
+            content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64," + base64.b64encode(request.source).decode("ascii")}})
         try:
             response = await self.client.post(
                 "https://ai-gateway.vercel.sh/v1/chat/completions",
                 headers={"Authorization": "Bearer " + key},
-                json={"model": os.getenv("AI_IMAGE_MODEL", "google/gemini-2.5-flash-image"),
-                      "messages": [{"role": "user", "content": content}],
+                json={"model": self.model, "messages": [{"role": "user", "content": content}],
                       "modalities": ["text", "image"], "stream": False},
-                timeout=90.0,
+                timeout=120.0,
             )
             response.raise_for_status()
             message = response.json()["choices"][0]["message"]
@@ -33,7 +50,7 @@ class GatewayProvider:
                     prefix = "data:" + mime + ";base64,"
                     if url.startswith(prefix):
                         raw = base64.b64decode(url[len(prefix):], validate=True)
-                        if 0 < len(raw) <= 10_000_000:
+                        if 0 < len(raw) <= 20_000_000:
                             return ImageResult(raw, mime)
             raise ProviderUnavailable("No supported image returned")
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:

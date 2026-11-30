@@ -1,0 +1,58 @@
+name: Database migrations
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['supabase/migrations/**', '.github/workflows/migrate.yml']
+permissions:
+  contents: read
+concurrency:
+  group: database-migrations
+  cancel-in-progress: false
+jobs:
+  migrate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install PostgreSQL client
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
+      - name: Backup before migrating
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          if [ -z "$SUPABASE_DB_URL" ] || [ -z "$BACKUP_PASSPHRASE" ]; then echo "::error::SUPABASE_DB_URL and BACKUP_PASSPHRASE secrets are required"; exit 1; fi
+          pg_dump "$SUPABASE_DB_URL" --schema=public --no-owner --no-privileges -Fc -f pre-migration.dump
+          gpg --batch --yes --pinentry-mode loopback --passphrase "$BACKUP_PASSPHRASE" -c -o pre-migration.dump.gpg pre-migration.dump
+          rm pre-migration.dump
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pre-migration-backup-${{ github.run_id }}
+          path: pre-migration.dump.gpg
+          retention-days: 14
+      - name: Apply pending migrations
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -euo pipefail
+          psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -q <<'SQL'
+          create table if not exists public.schema_migrations (name text primary key, applied_at timestamptz not null default now());
+          alter table public.schema_migrations enable row level security;
+          revoke all on public.schema_migrations from public, anon, authenticated;
+          -- Baseline: 001-005 were applied manually before this workflow existed.
+          insert into public.schema_migrations(name)
+          select n from unnest(array['001_initial.sql','002_generation_credits.sql','003_image_jobs.sql','004_expire_queued_jobs.sql','005_admin_credits.sql']) n
+          where to_regclass('public.users') is not null and to_regprocedure('public.admin_adjust_credits(bigint,bigint,bigint,integer)') is not null
+          on conflict do nothing;
+          SQL
+          for file in $(ls supabase/migrations/*.sql | sort); do
+            name=$(basename "$file")
+            applied=$(psql "$SUPABASE_DB_URL" -tAc "select 1 from public.schema_migrations where name = '$name'")
+            if [ "$applied" = "1" ]; then echo "skip $name"; continue; fi
+            echo "apply $name"
+            psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -q -f "$file"
+            psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -qc "insert into public.schema_migrations(name) values ('$name')"
+          done
+          psql "$SUPABASE_DB_URL" -qc "notify pgrst, 'reload schema'"

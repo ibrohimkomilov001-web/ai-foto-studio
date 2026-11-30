@@ -1,0 +1,109 @@
+import os
+import unittest
+from unittest.mock import AsyncMock, MagicMock, patch
+import httpx
+from aiogram.exceptions import TelegramForbiddenError
+from app.broadcast import parse_buttons, send_batch
+from app.config import allowed_models
+from app.i18n import TEXTS, t
+from app.payments import discounted_price, effective_discount, parse_payload
+from app.prompts import KINDS, STYLES, TEMPLATES, BACKGROUNDS, build_prompt
+from app.handlers.admin import parse_setting
+
+
+class I18nTests(unittest.TestCase):
+    def test_all_languages_present(self):
+        for key, entry in TEXTS.items():
+            self.assertEqual(set(entry), {"uz", "ru", "en"}, key)
+
+    def test_placeholders_consistent(self):
+        import string
+        for key, entry in TEXTS.items():
+            fields = [{f for _, f, _, _ in string.Formatter().parse(v) if f} for v in entry.values()]
+            self.assertTrue(all(f == fields[0] for f in fields), key)
+
+    def test_fallback_language(self):
+        self.assertEqual(t("de", "cancelled"), TEXTS["cancelled"]["uz"])
+
+
+class PromptTests(unittest.TestCase):
+    def test_every_kind_builds(self):
+        for kind in KINDS:
+            self.assertTrue(build_prompt(kind, "a cat", None))
+
+    def test_options_used(self):
+        self.assertIn(STYLES["wedding"][1], build_prompt("photoshoot", "", "wedding"))
+        self.assertIn(TEMPLATES["sketch"][1], build_prompt("template", "", "sketch"))
+        self.assertIn(BACKGROUNDS["beach"][1], build_prompt("background", "", "beach"))
+
+    def test_unknown_kind(self):
+        with self.assertRaises(ValueError):
+            build_prompt("hack")
+
+
+class PaymentTests(unittest.TestCase):
+    def test_discount(self):
+        self.assertEqual(discounted_price(100, 20), 80)
+        self.assertEqual(discounted_price(1, 90), 1)
+        self.assertEqual(discounted_price(100, 200), 10)
+
+    def test_effective_discount(self):
+        self.assertEqual(effective_discount(10, 25), 25)
+        self.assertEqual(effective_discount(0, "bad"), 0)
+
+    def test_payload(self):
+        self.assertEqual(parse_payload("pkg:start"), "start")
+        self.assertIsNone(parse_payload("pkg:../x"))
+
+
+class SettingParseTests(unittest.TestCase):
+    def test_ranges(self):
+        self.assertEqual(parse_setting("user_daily_limit", "10"), 10)
+        self.assertEqual(parse_setting("ai_cost_usd", "0,05"), 0.05)
+        self.assertEqual(parse_setting("subscription_text", "-"), "")
+        for key, raw in (("global_discount", "91"), ("user_daily_limit", "x"), ("unknown", "1")):
+            with self.assertRaises(ValueError):
+                parse_setting(key, raw)
+
+
+class ConfigTests(unittest.TestCase):
+    def test_allowed_models_include_default(self):
+        with patch.dict(os.environ, {"AI_IMAGE_MODEL": "a/b", "AI_ALLOWED_MODELS": "c/d"}):
+            self.assertEqual(allowed_models(), ("a/b", "c/d"))
+
+
+class BroadcastTests(unittest.IsolatedAsyncioTestCase):
+    def test_parse_buttons(self):
+        markup = parse_buttons("Site | https://example.com ; Chat | https://t.me/x\nOne | https://a.b")
+        self.assertEqual([len(r) for r in markup.inline_keyboard], [2, 1])
+        with self.assertRaises(ValueError):
+            parse_buttons("Bad | javascript:alert(1)")
+        self.assertIsNone(parse_buttons(""))
+
+    async def test_send_batch_counts(self):
+        bot = MagicMock()
+        async def copy(uid, *args, **kwargs):
+            if uid == 2:
+                raise TelegramForbiddenError(method=MagicMock(), message="blocked")
+            if uid == 3:
+                raise RuntimeError("x")
+        bot.copy_message = AsyncMock(side_effect=copy)
+        with patch("app.broadcast.asyncio.sleep", new=AsyncMock()):
+            result = await send_batch(bot, 1, 1, None, [1, 2, 3, 4], 0, rate=2)
+        self.assertEqual((result["sent"], result["failed"], result["blocked"], result["cursor"]), (2, 1, [2], 4))
+
+
+class RedisFloodTests(unittest.IsolatedAsyncioTestCase):
+    async def test_flood(self):
+        from app.redis_store import RedisStore
+        counts = iter([5, 21, 70])
+        def handler(request):
+            if request.url.path.endswith("/pipeline"):
+                return httpx.Response(200, json=[{"result": 0}, {"result": next(counts)}, {"result": 1}])
+            return httpx.Response(200, json={"result": "OK"})
+        with patch.dict(os.environ, {"UPSTASH_REDIS_REST_URL": "https://t.upstash.io", "UPSTASH_REDIS_REST_TOKEN": "x"}):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                store = RedisStore(client)
+                self.assertTrue(await store.flood_check(1))
+                self.assertFalse(await store.flood_check(1))
+                self.assertFalse(await store.flood_check(1))

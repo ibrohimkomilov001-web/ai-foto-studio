@@ -30,11 +30,20 @@ jobs:
           QSTASH_CURRENT_SIGNING_KEY: ${{ secrets.QSTASH_CURRENT_SIGNING_KEY }}
           QSTASH_NEXT_SIGNING_KEY: ${{ secrets.QSTASH_NEXT_SIGNING_KEY }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          LOG_CHAT_ID: ${{ secrets.LOG_CHAT_ID }}
+          SUPPORT_USERNAME: ${{ vars.SUPPORT_USERNAME }}
+          BOT_USERNAME: ${{ vars.BOT_USERNAME }}
+          AI_IMAGE_MODEL: ${{ vars.AI_IMAGE_MODEL }}
+          AI_ALLOWED_MODELS: ${{ vars.AI_ALLOWED_MODELS }}
+          AI_PARALLELISM: ${{ vars.AI_PARALLELISM }}
+          GENERATION_ENABLED: ${{ vars.GENERATION_ENABLED }}
         run: |
           python3 - <<'PY'
           import os, json, urllib.request, urllib.error, sys, time
           required = ["VERCEL_TOKEN", "BOT_TOKEN", "ADMIN_IDS", "TELEGRAM_WEBHOOK_SECRET", "SUPABASE_SECRET_KEY"]
-          optional = ["AI_GATEWAY_API_KEY","UPSTASH_REDIS_REST_URL","UPSTASH_REDIS_REST_TOKEN","QSTASH_URL","QSTASH_TOKEN","QSTASH_CURRENT_SIGNING_KEY","QSTASH_NEXT_SIGNING_KEY","CRON_SECRET"]
+          optional = ["AI_GATEWAY_API_KEY","UPSTASH_REDIS_REST_URL","UPSTASH_REDIS_REST_TOKEN","QSTASH_URL","QSTASH_TOKEN","QSTASH_CURRENT_SIGNING_KEY","QSTASH_NEXT_SIGNING_KEY","CRON_SECRET","LOG_CHAT_ID","SUPPORT_USERNAME","BOT_USERNAME","AI_IMAGE_MODEL","AI_ALLOWED_MODELS","AI_PARALLELISM"]
+          # Generation is required for production; it starts only when every dependency is configured.
+          needed_for_generation = ["AI_GATEWAY_API_KEY","UPSTASH_REDIS_REST_URL","UPSTASH_REDIS_REST_TOKEN","QSTASH_TOKEN","QSTASH_CURRENT_SIGNING_KEY","QSTASH_NEXT_SIGNING_KEY"]
           missing = [k for k in required if not os.environ.get(k)]
           if missing:
               sys.exit("Missing required secret names: " + ", ".join(missing))
@@ -43,12 +52,16 @@ jobs:
           url = "https://api.vercel.com/v10/projects/prj_1eGqWyxW1Ng01L7oFgAtw398eivq/env?teamId=team_FswDyeCKtpKjSCOyhint56sR&upsert=true"
           values = {k: os.environ[k] for k in required[1:] + optional if os.environ.get(k)}
           values["APP_BASE_URL"] = "https://ai-foto-studio.vercel.app"
-          values["GENERATION_ENABLED"] = "false"
+          generation_ready = all(os.environ.get(k) for k in needed_for_generation)
+          requested = (os.environ.get("GENERATION_ENABLED") or "true").lower()
+          values["GENERATION_ENABLED"] = "true" if generation_ready and requested == "true" else "false"
+          print("Generation enabled:", values["GENERATION_ENABLED"], "(missing: " + (", ".join(k for k in needed_for_generation if not os.environ.get(k)) or "none") + ")")
           values["SUPABASE_URL"] = "https://qeasguwvmznlmdervmcr.supabase.co"
+          PLAIN = ("APP_BASE_URL","GENERATION_ENABLED","SUPABASE_URL","QSTASH_URL","SUPPORT_USERNAME","BOT_USERNAME","AI_IMAGE_MODEL","AI_ALLOWED_MODELS","AI_PARALLELISM")
           failures = []
           # Synchronize required credentials before optional settings.
           for key, value in values.items():
-              data = json.dumps({"key": key, "value": value, "type": "sensitive" if key not in ("APP_BASE_URL","GENERATION_ENABLED","SUPABASE_URL","QSTASH_URL") else "plain", "target": ["production"]}).encode()
+              data = json.dumps({"key": key, "value": value, "type": "sensitive" if key not in PLAIN else "plain", "target": ["production"]}).encode()
               req = urllib.request.Request(url, data=data, headers={"Authorization": "Bearer " + os.environ["VERCEL_TOKEN"], "Content-Type": "application/json"}, method="POST")
               try:
                   with urllib.request.urlopen(req, timeout=20) as response:
@@ -115,11 +128,30 @@ jobs:
           info = api(telegram+"getMe")
           if not info.get("ok"):
               sys.exit("Telegram getMe failed")
-          hook = api(telegram+"setWebhook", {"url":base+"/api/telegram","secret_token":os.environ["TELEGRAM_WEBHOOK_SECRET"],"allowed_updates":["message","callback_query"],"drop_pending_updates":False}, {"Content-Type":"application/json"})
+          hook = api(telegram+"setWebhook", {"url":base+"/api/telegram","secret_token":os.environ["TELEGRAM_WEBHOOK_SECRET"],"allowed_updates":["message","callback_query","pre_checkout_query","my_chat_member"],"drop_pending_updates":False}, {"Content-Type":"application/json"})
           if not hook.get("ok"):
               sys.exit("Telegram webhook setup failed")
           status = api(telegram+"getWebhookInfo")
           if not status.get("ok") or status.get("result",{}).get("url") != base+"/api/telegram":
               sys.exit("Webhook URL verification failed")
           print("Telegram webhook registered and verified")
+          commands = {
+              "uz": [("start","Asosiy menyu"),("help","Yordam"),("paysupport","To‘lov yordami"),("privacy","Maxfiylik siyosati"),("terms","Foydalanish shartlari")],
+              "ru": [("start","Главное меню"),("help","Помощь"),("paysupport","Помощь с оплатой"),("privacy","Конфиденциальность"),("terms","Условия")],
+              "en": [("start","Main menu"),("help","Help"),("paysupport","Payment support"),("privacy","Privacy policy"),("terms","Terms of use")],
+          }
+          for lang, items in commands.items():
+              payload = {"commands":[{"command":c,"description":d} for c,d in items]}
+              if lang != "uz":
+                  payload["language_code"] = lang
+              if not api(telegram+"setMyCommands", payload, {"Content-Type":"application/json"}).get("ok"):
+                  sys.exit("setMyCommands failed")
+          print("Bot commands registered")
+          if os.environ.get("QSTASH_TOKEN") and os.environ.get("CRON_SECRET"):
+              qstash = (os.environ.get("QSTASH_URL") or "https://qstash-eu-central-1.upstash.io").rstrip("/")
+              api(qstash+"/v2/schedules/"+base+"/api/maintenance/expire", {}, {
+                  "Authorization":"Bearer "+os.environ["QSTASH_TOKEN"], "Content-Type":"application/json",
+                  "Upstash-Cron":"*/10 * * * *", "Upstash-Method":"GET", "Upstash-Schedule-Id":"ai-foto-studio-expire",
+                  "Upstash-Forward-Authorization":"Bearer "+os.environ["CRON_SECRET"]})
+              print("Stuck-job recovery scheduled every 10 minutes")
           PY

@@ -23,6 +23,29 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -m compileall -q app scripts tests main.py
       - run: python -m unittest discover -s tests -v
+  sql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply migrations twice and run SQL tests
+        run: |
+          set -e
+          P="psql -h localhost -U postgres -v ON_ERROR_STOP=1 -q"
+          $P -f tests/sql/setup_roles.sql
+          for f in $(ls supabase/migrations/*.sql | sort); do $P -f "$f"; done
+          $P -f supabase/migrations/006_production.sql
+          $P -f tests/sql/test_functions.sql
   gateway-smoke:
     if: github.event_name == 'workflow_dispatch' && inputs.live_gateway && github.ref == 'refs/heads/main'
     needs: tests

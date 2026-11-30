@@ -67,7 +67,7 @@ jobs:
           try:
               if not request(api+"getMe").get("ok"):
                   sys.exit("Telegram bot token invalid")
-              result = request(api+"setWebhook", {"url":base+"/api/telegram","secret_token":secret,"allowed_updates":["message","callback_query"],"drop_pending_updates":False}, {"Content-Type":"application/json"})
+              result = request(api+"setWebhook", {"url":base+"/api/telegram","secret_token":secret,"allowed_updates":["message","callback_query","pre_checkout_query","my_chat_member"],"drop_pending_updates":False}, {"Content-Type":"application/json"})
               if not result.get("ok"):
                   sys.exit("Webhook registration failed")
               status = request(api+"getWebhookInfo")
