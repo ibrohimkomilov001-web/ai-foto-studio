@@ -3,7 +3,8 @@ from secrets import compare_digest
 from fastapi import FastAPI, Request, HTTPException
 from aiogram import Bot, Dispatcher, Router, F
 from aiogram.filters import CommandStart
-from aiogram.types import Message, Update
+from aiogram.types import Message, Update, CallbackQuery
+from app.menu import main_menu
 from functools import lru_cache
 
 app = FastAPI()
@@ -11,7 +12,11 @@ router = Router()
 
 @router.message(CommandStart())
 async def start(message: Message):
-    await message.answer("AI Foto Studio — xush kelibsiz! Surat yuboring.")
+    await message.answer("AI Foto Studio — xush kelibsiz! Kerakli xizmatni tanlang.", reply_markup=main_menu())
+
+@router.callback_query(F.data.startswith("studio:"))
+async def studio_menu(query: CallbackQuery):
+    await query.answer("Bu xizmat hali ishga tushirilmagan.", show_alert=True)
 
 @router.message(F.photo)
 async def photo(message: Message):
