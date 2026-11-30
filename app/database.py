@@ -90,3 +90,6 @@ class Database:
             *(self.count_rows("generations", status) for status in keys[1:5]),
             self.count_rows("payments"), self.count_rows("referrals"))
         return dict(zip(keys, values))
+
+    async def adjust_credits(self, admin_id: int, update_id: int, user_id: int, amount: int) -> int | None:
+        return await self._rpc("admin_adjust_credits", {"p_admin": admin_id, "p_update": update_id, "p_user": user_id, "p_amount": amount})
