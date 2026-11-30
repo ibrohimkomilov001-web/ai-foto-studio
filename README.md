@@ -19,3 +19,6 @@ Set `AI_GATEWAY_API_KEY` locally and run `python -m scripts.smoke_gateway` for a
 
 ## Admin access
 Set ADMIN_IDS to your numeric Telegram user ID (or comma-separated IDs). /admin is restricted to allowlisted users in private chats. Configure BOT_TOKEN, ADMIN_IDS, TELEGRAM_WEBHOOK_SECRET and AI_GATEWAY_API_KEY in Vercel Environment Variables; GitHub Actions secrets alone do not configure runtime. Never commit credentials.
+
+## Database setup
+Run `supabase/migrations/001_initial.sql` once in the project's SQL Editor. Configure `SUPABASE_URL` and `SUPABASE_SECRET_KEY` in the server environment. Tables are restricted to the service role. The async database adapter supports user registration and credit lookup; Telegram handlers and transactional job/credit processing are not wired yet. Initial balance is zero until budget controls are implemented.
