@@ -1,6 +1,7 @@
 import os
 import httpx
 from app.database import Database
+from app.redis_store import RedisStore
 from secrets import compare_digest
 from fastapi import FastAPI, Request, HTTPException
 from aiogram import Bot, Dispatcher, Router, F
@@ -54,8 +55,19 @@ async def account(query: CallbackQuery):
 async def studio_menu(query: CallbackQuery):
     await query.answer("Bu xizmat hali ishga tushirilmagan.", show_alert=True)
 
-@router.message(F.photo)
+@router.message(F.photo, F.chat.type == "private")
 async def photo(message: Message):
+    if not message.from_user:
+        return
+    try:
+        async with httpx.AsyncClient() as client:
+            allowed = await RedisStore(client).allow_request(message.from_user.id)
+    except (httpx.HTTPError, KeyError, ValueError, RuntimeError):
+        await message.answer("Xizmat vaqtincha mavjud emas. Keyinroq urinib ko‘ring.")
+        return
+    if not allowed:
+        await message.answer("Iltimos, so‘rovlar orasida 3 soniya kuting.")
+        return
     await message.answer("Surat qabul qilindi. AI generatsiya moduli hali ulanmagan.")
 
 @lru_cache
