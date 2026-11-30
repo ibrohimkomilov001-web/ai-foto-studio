@@ -1,0 +1,79 @@
+name: Activate Telegram webhook
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/activate-telegram.yml']
+permissions:
+  contents: read
+concurrency:
+  group: telegram-production-activation
+  cancel-in-progress: false
+jobs:
+  activate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Verify production and register webhook
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os, json, urllib.request, urllib.error, sys, time, re
+          token = os.environ.get("BOT_TOKEN", "")
+          secret = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "")
+          dbkey = os.environ.get("SUPABASE_SECRET_KEY", "")
+          if not token or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", secret) or not dbkey:
+              sys.exit("Required GitHub secrets missing or webhook secret invalid")
+          base = "https://ai-foto-studio.vercel.app"
+          def request(url, payload=None, headers=None):
+              req = urllib.request.Request(url, data=json.dumps(payload).encode() if payload is not None else None, headers=headers or {}, method="POST" if payload is not None else "GET")
+              with urllib.request.urlopen(req, timeout=15) as response:
+                  return json.load(response)
+          try:
+              request("https://qeasguwvmznlmdervmcr.supabase.co/rest/v1/users?select=telegram_id&limit=1", headers={"apikey": dbkey})
+          except Exception:
+              sys.exit("Supabase credential check failed")
+          print("Supabase credential verified")
+          for _ in range(35):
+              try:
+                  if request(base+"/").get("status") == "ok":
+                      break
+              except Exception:
+                  pass
+              time.sleep(5)
+          else:
+              sys.exit("Production health check failed")
+          try:
+              request(base+"/api/telegram", {}, {"Content-Type":"application/json"})
+          except urllib.error.HTTPError as exc:
+              if exc.code != 403:
+                  sys.exit("Webhook route unexpected status: "+str(exc.code))
+          except Exception:
+              sys.exit("Webhook route unavailable")
+          else:
+              sys.exit("Unauthorized webhook request was accepted")
+          try:
+              response = request(base+"/api/telegram", {"update_id":0}, {"Content-Type":"application/json", "X-Telegram-Bot-Api-Secret-Token":secret})
+              if response.get("ok") is not True:
+                  sys.exit("Authenticated webhook response invalid")
+          except Exception:
+              sys.exit("Authenticated webhook check failed")
+          print("Webhook route and secret verified")
+          api = "https://api.telegram.org/bot"+token+"/"
+          try:
+              if not request(api+"getMe").get("ok"):
+                  sys.exit("Telegram bot token invalid")
+              result = request(api+"setWebhook", {"url":base+"/api/telegram","secret_token":secret,"allowed_updates":["message","callback_query"],"drop_pending_updates":False}, {"Content-Type":"application/json"})
+              if not result.get("ok"):
+                  sys.exit("Webhook registration failed")
+              status = request(api+"getWebhookInfo")
+              if not status.get("ok") or status.get("result",{}).get("url") != base+"/api/telegram":
+                  sys.exit("Webhook registration not verified")
+          except Exception:
+              sys.exit("Telegram API request failed")
+          print("Telegram webhook registered and verified")
+          PY
