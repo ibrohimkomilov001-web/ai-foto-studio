@@ -6,7 +6,7 @@ from app.worker import process_reserved_job
 class LifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_duplicate(self):
         db = AsyncMock()
-        db.claim_generation.return_value = False
+        db.claim_image_job.return_value = False
         perform = AsyncMock()
         self.assertEqual(await process_reserved_job(db, uuid4(), perform), "already_claimed")
         perform.assert_not_awaited()
@@ -14,7 +14,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_success(self):
         db = AsyncMock()
-        db.claim_generation.return_value = True
+        db.claim_image_job.return_value = True
         db.finish_generation.return_value = True
         job = uuid4()
         perform = AsyncMock()
@@ -23,7 +23,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_failure(self):
         db = AsyncMock()
-        db.claim_generation.return_value = True
+        db.claim_image_job.return_value = True
         db.finish_generation.return_value = True
         job = uuid4()
         self.assertEqual(await process_reserved_job(db, job, AsyncMock(side_effect=RuntimeError())), "failed_refunded")
