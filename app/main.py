@@ -2,7 +2,8 @@ import os
 from secrets import compare_digest
 from fastapi import FastAPI, Request, HTTPException
 from aiogram import Bot, Dispatcher, Router, F
-from aiogram.filters import CommandStart
+from aiogram.filters import CommandStart, Command
+from app.config import is_admin
 from aiogram.types import Message, Update, CallbackQuery
 from app.menu import main_menu
 from functools import lru_cache
@@ -13,6 +14,13 @@ router = Router()
 @router.message(CommandStart())
 async def start(message: Message):
     await message.answer("AI Foto Studio — xush kelibsiz! Kerakli xizmatni tanlang.", reply_markup=main_menu())
+
+@router.message(Command("admin"))
+async def admin(message: Message):
+    if message.chat.type != "private" or not message.from_user or not is_admin(message.from_user.id):
+        await message.answer("Ruxsat yo‘q.")
+        return
+    await message.answer("Admin panel — kirish tasdiqlandi. Boshqaruv modullari hali ishlab chiqilmoqda.")
 
 @router.callback_query(F.data.startswith("studio:"))
 async def studio_menu(query: CallbackQuery):
