@@ -36,7 +36,32 @@ async def admin(message: Message):
     if message.chat.type != "private" or not message.from_user or not is_admin(message.from_user.id):
         await message.answer("Ruxsat yo‘q.")
         return
-    await message.answer("AI Foto Studio — Admin panel\n\n/stats — statistika\n/balance ID — foydalanuvchi balansi\n/credits ID MIQDOR — kredit qo‘shish yoki ayirish\n/recover — 30 daqiqadan oshgan navbatdagi vazifalarni bekor qilish va kreditlarni qaytarish.")
+    await message.answer("AI Foto Studio — Admin panel\n\n/stats — statistika\n/limit [MIQDOR] — kunlik limit\n/balance ID — foydalanuvchi balansi\n/credits ID MIQDOR — kredit qo‘shish yoki ayirish\n/recover — 30 daqiqadan oshgan navbatdagi vazifalarni bekor qilish va kreditlarni qaytarish.")
+
+@router.message(Command("limit"))
+async def admin_limit(message: Message):
+    if message.chat.type != "private" or not message.from_user or not is_admin(message.from_user.id):
+        await message.answer("Ruxsat yo‘q.")
+        return
+    try:
+        args = (message.text or "").split()
+        if len(args) > 2:
+            raise ValueError("Invalid command")
+        limit = int(args[1]) if len(args) == 2 else None
+        if limit is not None and not 0 <= limit <= 10000:
+            raise ValueError("Invalid limit")
+    except ValueError:
+        await message.answer("Foydalanish: /limit yoki /limit 100 (0–10000).")
+        return
+    try:
+        async with httpx.AsyncClient() as client:
+            db = Database(client)
+            if limit is not None:
+                await db.set_daily_limit(limit)
+            current = await db.daily_limit()
+        await message.answer(f"Kunlik generatsiya limiti: {current}. 0 — generatsiya bloklangan.")
+    except (httpx.HTTPError, KeyError, ValueError, RuntimeError):
+        await message.answer("Limit holatini tekshirib bo‘lmadi.")
 
 @router.message(Command("stats"))
 async def stats(message: Message):
