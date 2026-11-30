@@ -16,3 +16,6 @@ The photo handler currently acknowledges receipt only. No AI calls or image stor
 
 ## Gateway development
 Set `AI_GATEWAY_API_KEY` locally and run `python -m scripts.smoke_gateway` for a real, potentially billed image request. Run `python -m unittest discover -s tests` for mocked tests. Gateway adapter currently expects image data URLs from Chat Completions; live compatibility must be verified. Public Telegram generation remains disabled until durable quotas and queue are implemented.
+
+## Admin access
+Set ADMIN_IDS to your numeric Telegram user ID (or comma-separated IDs). /admin is restricted to allowlisted users in private chats. Configure BOT_TOKEN, ADMIN_IDS, TELEGRAM_WEBHOOK_SECRET and AI_GATEWAY_API_KEY in Vercel Environment Variables; GitHub Actions secrets alone do not configure runtime. Never commit credentials.
