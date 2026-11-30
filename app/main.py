@@ -129,6 +129,17 @@ async def setup(request: Request):
     require_cron(request)
     result = await configure_telegram()
     result["ai_oidc_header"] = bool(request.headers.get("x-vercel-oidc-token"))
+    key = os.getenv("SUPABASE_SECRET_KEY", "").strip()
+    result["supabase_key_kind"] = ("legacy_jwt" if key.startswith("eyJ") else "secret" if key.startswith("sb_secret_")
+                                   else "publishable" if key.startswith("sb_publishable_") else "unknown")
+    try:
+        async with httpx.AsyncClient() as client:
+            settings = await Database(client).get_settings()
+        result["database"] = "ok" if settings else "empty"
+    except httpx.HTTPStatusError as exc:
+        result["database"] = f"http_{exc.response.status_code}"
+    except Exception as exc:
+        result["database"] = "error: " + type(exc).__name__
     return result
 
 

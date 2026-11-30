@@ -45,3 +45,13 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {**ENV, "SUPABASE_URL": "https://evil.example.com"}):
             with self.assertRaises(ValueError):
                 Database(httpx.AsyncClient())
+
+
+class AuthHeaderTests(unittest.TestCase):
+    def test_legacy_jwt_sent_as_bearer(self):
+        with patch.dict(os.environ, {**ENV, "SUPABASE_SECRET_KEY": "eyJabc"}):
+            self.assertEqual(Database(httpx.AsyncClient()).headers["Authorization"], "Bearer eyJabc")
+
+    def test_new_secret_key_only_apikey(self):
+        with patch.dict(os.environ, {**ENV, "SUPABASE_SECRET_KEY": "sb_secret_x"}):
+            self.assertNotIn("Authorization", Database(httpx.AsyncClient()).headers)

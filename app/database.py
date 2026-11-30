@@ -17,7 +17,11 @@ class Database:
             raise ValueError("Invalid Supabase project URL")
         self.url = url + "/rest/v1"
         self.client = client
-        self.headers = {"apikey": os.environ["SUPABASE_SECRET_KEY"]}
+        key = os.environ["SUPABASE_SECRET_KEY"].strip()
+        self.headers = {"apikey": key}
+        if key.startswith("eyJ"):
+            # Legacy JWT service_role keys must also be sent as a bearer token, or PostgREST runs as anon.
+            self.headers["Authorization"] = "Bearer " + key
 
     # ---------- low level ----------
     async def _rpc(self, name: str, args: dict, timeout: float = 8.0):
