@@ -46,6 +46,7 @@ jobs:
           values["GENERATION_ENABLED"] = "false"
           values["SUPABASE_URL"] = "https://qeasguwvmznlmdervmcr.supabase.co"
           failures = []
+          # Synchronize required credentials before optional settings.
           for key, value in values.items():
               data = json.dumps({"key": key, "value": value, "type": "sensitive" if key not in ("APP_BASE_URL","GENERATION_ENABLED","SUPABASE_URL","QSTASH_URL") else "plain", "target": ["production"]}).encode()
               req = urllib.request.Request(url, data=data, headers={"Authorization": "Bearer " + os.environ["VERCEL_TOKEN"], "Content-Type": "application/json"}, method="POST")
