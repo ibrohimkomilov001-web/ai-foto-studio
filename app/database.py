@@ -69,3 +69,24 @@ class Database:
 
     async def expire_queued_jobs(self) -> int:
         return await self._rpc("expire_queued_jobs", {})
+
+    async def count_rows(self, table: str, status: str | None = None) -> int:
+        if table not in {"users", "generations", "payments", "referrals"}:
+            raise ValueError("Invalid statistics table")
+        params = {"select": "*", "limit": "1"}
+        if status is not None:
+            if table != "generations" or status not in {"queued","running","succeeded","failed"}:
+                raise ValueError("Invalid status")
+            params["status"] = "eq." + status
+        response = await self.client.head(self.url + "/" + table, params=params,
+            headers={**self.headers, "Prefer": "count=exact"}, timeout=10.0)
+        response.raise_for_status()
+        return int(response.headers["content-range"].rsplit("/", 1)[1])
+
+    async def statistics(self) -> dict:
+        import asyncio
+        keys = ["users", "queued", "running", "succeeded", "failed", "payments", "referrals"]
+        values = await asyncio.gather(self.count_rows("users"),
+            *(self.count_rows("generations", status) for status in keys[1:5]),
+            self.count_rows("payments"), self.count_rows("referrals"))
+        return dict(zip(keys, values))
