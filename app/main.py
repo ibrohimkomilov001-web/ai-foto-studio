@@ -2,6 +2,8 @@ import os
 import httpx
 from app.database import Database
 from app.redis_store import RedisStore
+from app.queue import JobPublisher
+from uuid import UUID
 from secrets import compare_digest
 from fastapi import FastAPI, Request, HTTPException
 from aiogram import Bot, Dispatcher, Router, F
@@ -56,7 +58,7 @@ async def studio_menu(query: CallbackQuery):
     await query.answer("Bu xizmat hali ishga tushirilmagan.", show_alert=True)
 
 @router.message(F.photo, F.chat.type == "private")
-async def photo(message: Message):
+async def photo(message: Message, event_update: Update | None = None):
     if not message.from_user:
         return
     try:
@@ -68,7 +70,40 @@ async def photo(message: Message):
     if not allowed:
         await message.answer("Iltimos, so‘rovlar orasida 3 soniya kuting.")
         return
-    await message.answer("Surat qabul qilindi. AI generatsiya moduli hali ulanmagan.")
+    if os.getenv("GENERATION_ENABLED", "false").lower() != "true":
+        await message.answer("AI generatsiyasi vaqtincha yopiq. Kredit yechilmadi.")
+        return
+    prompt = (message.caption or "").strip()
+    if not prompt or len(prompt) > 2000:
+        await message.answer("Rasmga izoh sifatida tahrirlash topshirig‘ini yozing (1–2000 belgi).")
+        return
+    if event_update is None or not message.photo:
+        await message.answer("So‘rovni qayta yuboring.")
+        return
+    source = message.photo[-1]
+    if source.file_size is None or not 0 < source.file_size <= 4_000_000:
+        await message.answer("Rasm hajmi 4 MB dan oshmasligi kerak.")
+        return
+    try:
+        async with httpx.AsyncClient() as client:
+            db = Database(client)
+            publisher = JobPublisher(client)
+            await db.register_user(message.from_user.id)
+            job_id = await db.reserve_image_job(message.from_user.id, event_update.update_id,
+                os.getenv("AI_IMAGE_MODEL", "google/gemini-2.5-flash-image"), source.file_id, prompt)
+            if job_id is None:
+                await message.answer("Kredit yetarli emas.")
+                return
+            job = await db.get_image_job(job_id)
+            if not job or job["telegram_id"] != message.from_user.id or job["status"] != "queued":
+                await message.answer("Bu so‘rov avval qabul qilingan.")
+                return
+            # A publish timeout may mean delivery succeeded; do not refund blindly.
+            await publisher.publish(UUID(job_id))
+    except (httpx.HTTPError, KeyError, ValueError, RuntimeError):
+        await message.answer("So‘rov holatini tasdiqlab bo‘lmadi. Kredit band qilingan bo‘lishi mumkin; administratorga murojaat qiling.")
+        return
+    await message.answer("Rasmingiz navbatga qo‘shildi. Tayyor natija shu chatga yuboriladi.")
 
 @lru_cache
 def dispatcher():
